@@ -69,6 +69,14 @@ export class App {
     doc.addEventListener('contextmenu', (e) => { if (this.game) e.preventDefault(); });
     win.addEventListener('pagehide', () => this.game?.stop());
 
+    // On a hosted (https) site, poke the game server now so a sleeping free server is already waking
+    // up while the player types a callsign.
+    if (win.location?.protocol === 'https:' && typeof win.fetch === 'function') {
+      try {
+        win.fetch(this.config.server, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+      } catch { /* just a wake-up call: never a problem */ }
+    }
+
     this.overlays = new Overlays({ doc, root: this.$('overlay-root'), settings: this.settings, isTouch: this.isTouch });
     const canFullscreen = !!doc.documentElement.requestFullscreen;
     this.lobby = new Lobby({

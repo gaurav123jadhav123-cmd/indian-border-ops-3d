@@ -361,6 +361,7 @@ export class Lobby {
       this.onGesture();
     } catch { /* sound or full screen refused: the game still starts */ }
     this.setBusy(true, this.session ? 'DEPLOYING...' : 'SIGNING IN...');
+    let wakeTimer;
 
     try {
       let session = this.session;
@@ -391,10 +392,13 @@ export class Lobby {
       if (!session.guest) this.api.saveLoadout(session.token, this.loadout).catch(() => {});
 
       this.setBusy(true, 'CONNECTING...');
+      // a sleeping free server can take about a minute to wake: say so instead of looking frozen
+      wakeTimer = setTimeout(() => this.setBusy(true, 'WAKING SERVER... UP TO 1 MIN'), 6000);
       await this.onDeploy({ session, mode, roomId: room, loadout: { ...this.loadout } });
     } catch (err) {
       this.setError(err?.message || 'Something went wrong. Please try again.');
     } finally {
+      clearTimeout(wakeTimer);
       this.setBusy(false);
     }
   }

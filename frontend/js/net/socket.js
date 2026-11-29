@@ -2,6 +2,8 @@
 // listeners, and - if the connection drops - reconnects and silently resumes the same soldier.
 import { Emitter } from '../util.js';
 
+// A free hosting plan puts the game server to sleep when nobody plays; waking it takes up to about a minute.
+const CONNECT_WAIT_MS = 75000;
 const SOCKET_IO_URL = 'https://cdn.socket.io/4.7.5/socket.io.esm.min.js';
 const JOIN_TIMEOUT_MS = 10000;
 
@@ -78,7 +80,7 @@ export class GameClient extends Emitter {
       const timer = setTimeout(() => {
         off();
         reject(new Error('Could not reach the game server. Is it running?'));
-      }, 12000);
+      }, CONNECT_WAIT_MS);
       const off = this.on('status', (s) => {
         if (s === 'connected') {
           clearTimeout(timer);
