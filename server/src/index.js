@@ -5,6 +5,7 @@ import { loadConfig } from './config.js';
 import { RoomManager } from './rooms/RoomManager.js';
 import { attachSocket } from './net/handlers.js';
 import { createReporter } from './net/report.js';
+import { secretFingerprint } from './shared/token.js';
 
 const config = loadConfig();
 
@@ -34,7 +35,7 @@ const httpServer = http.createServer((req, res) => {
   const headers = { 'Access-Control-Allow-Origin': '*' };
   if (req.url === '/health') {
     res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', service: 'indian-border-ops-game-server', ...manager.stats() }));
+    res.end(JSON.stringify({ status: 'ok', service: 'indian-border-ops-game-server', secretCheck: secretFingerprint(config.secret), ...manager.stats() }));
     return;
   }
   res.writeHead(200, { ...headers, 'Content-Type': 'text/plain' });

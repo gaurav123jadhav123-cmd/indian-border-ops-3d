@@ -6,7 +6,7 @@ import { attachSocket } from '../src/net/handlers.js';
 import { RoomManager } from '../src/rooms/RoomManager.js';
 import { createReporter } from '../src/net/report.js';
 import { loadConfig, parseOrigins } from '../src/config.js';
-import { signToken, verifyToken } from '../src/shared/token.js';
+import { signToken, verifyToken, secretFingerprint, tokenProblem } from '../src/shared/token.js';
 import * as V from '../src/net/validate.js';
 import { seeded } from './helpers.js';
 
@@ -447,5 +447,28 @@ describe('payload validation', () => {
     assert.equal(V.cleanCallsign('A'), '');
     assert.equal(V.cleanCallsign('Maj. Singh-01_x'), 'Maj.Singh-01_x'.slice(0, 18));
     assert.equal(V.cleanCallsign(42), '');
+  });
+});
+
+describe('secret check helpers (to find a SHARED_SECRET that differs between the two services)', () => {
+  const SECRET_A = 'a'.repeat(40);
+  const SECRET_B = 'b'.repeat(40);
+
+  it('the fingerprint matches only for identical secrets and never shows the secret', () => {
+    assert.equal(secretFingerprint(SECRET_A), secretFingerprint(SECRET_A));
+    assert.notEqual(secretFingerprint(SECRET_A), secretFingerprint(SECRET_B));
+    assert.notEqual(secretFingerprint(`${SECRET_A} `), secretFingerprint(SECRET_A)); // a stray space is caught
+    assert.match(secretFingerprint(SECRET_A), /^[0-9a-f]{8}$/);
+    assert.equal(secretFingerprint(''), 'none');
+  });
+
+  it('tokenProblem says why a token is refused', () => {
+    const now = 1_000_000;
+    const token = signToken({ sub: 'g_1', name: 'X' }, SECRET_A, 5000, now);
+    assert.equal(tokenProblem(token, SECRET_A, now + 1), null);
+    assert.equal(tokenProblem(token, SECRET_B, now + 1), 'wrong secret');
+    assert.equal(tokenProblem(token, SECRET_A, now + 10_000), 'expired');
+    assert.equal(tokenProblem('rubbish', SECRET_A, now), 'malformed');
+    assert.equal(tokenProblem(undefined, SECRET_A, now), 'malformed');
   });
 });

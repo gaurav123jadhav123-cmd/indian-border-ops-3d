@@ -40,3 +40,23 @@ export function verifyToken(token, secret, now = Date.now()) {
   if (payload.exp < now) return null;
   return payload;
 }
+
+/**
+ * A short code that is the same on two servers only when their secrets are the same. Safe to show
+ * publicly: it is a one-way hash, so the secret cannot be worked out from it.
+ */
+export function secretFingerprint(secret) {
+  if (!secret) return 'none';
+  return crypto.createHash('sha256').update(`fingerprint:${secret}`).digest('hex').slice(0, 8);
+}
+
+/** Why a token is refused, in words for the server log: 'malformed', 'wrong secret', 'expired', or null when fine. */
+export function tokenProblem(token, secret, now = Date.now()) {
+  if (!secret || typeof token !== 'string' || token.length > 1024) return 'malformed';
+  const parts = token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return 'malformed';
+  const expected = sign(parts[0], secret);
+  const given = Buffer.from(parts[1], 'base64url');
+  if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) return 'wrong secret';
+  return verifyToken(token, secret, now) ? null : 'expired';
+}

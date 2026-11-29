@@ -5,7 +5,7 @@
 // "is this still the connection that owns the player?" -> room logic, all inside try/catch so
 // one hostile or malformed packet can never crash the process.
 import { performance } from 'node:perf_hooks';
-import { verifyToken } from '../shared/token.js';
+import { verifyToken, tokenProblem } from '../shared/token.js';
 import { RateLimiter, SOCKET_LIMITS } from './rateLimit.js';
 import {
   sanitizeJoin, sanitizeMove, sanitizeSlot, sanitizeShoot, sanitizeThrow, sanitizeMissile,
@@ -59,6 +59,7 @@ export function attachSocket(socket, { manager, secret, clock = () => performanc
 
       const claims = verifyToken(req.token, secret);
       if (!claims || claims.role === 'server' || typeof claims.sub !== 'string' || !claims.sub) {
+        log.warn(`join refused: login token is ${tokenProblem(req.token, secret) ?? 'not a player token'} (SHARED_SECRET must be identical on the backend and the game server)`);
         return fail('Your session expired. Please sign in again.');
       }
 
