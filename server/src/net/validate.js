@@ -6,7 +6,7 @@ import { cleanTeamName, sanitizeRoomSettings } from '../shared/teams.js';
 
 export const MODES = Object.freeze(['TDM', 'FFA']);
 export const TEAM_CHOICES = Object.freeze(['auto', 'bharat', 'opfor']);
-export const ROOM_ID_RE = /^[A-Za-z0-9_-]{1,24}$/;
+export const ROOM_ID_RE = /^(?! )[\p{L}\p{M}\p{N}_ .-]{1,24}(?<! )$/u;
 export const RESUME_KEY_RE = /^[a-f0-9]{16,64}$/;
 export const HEAL_KEYS = Object.freeze(Object.keys(HEALING_ITEMS));
 export const GRENADE_TYPES = Object.freeze(['frag', 'smoke']);

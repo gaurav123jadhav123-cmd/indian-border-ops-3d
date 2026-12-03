@@ -4,7 +4,7 @@
 import { DEFAULT_TEAM_NAMES, TEAM_IDS } from '../shared/teams.js';
 
 export const PREVIEW_TIMEOUT_MS = 4000;
-const ROOM_RE = /^[A-Za-z0-9_-]{1,24}$/;
+const ROOM_RE = /^(?! )[\p{L}\p{M}\p{N}_ .-]{1,24}(?<! )$/u;
 
 const count = (v, fallback = 0) => {
   const n = Number(v);

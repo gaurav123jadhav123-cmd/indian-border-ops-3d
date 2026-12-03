@@ -26,16 +26,15 @@ export const otherTeam = (team) => (team === 'bharat' ? 'opfor' : 'bharat');
 
 /**
  * A territory (team) name. Any language is fine, so "Bharat", "Siachen Wolves" and "भारत" all work.
- * Letters, digits, spaces and . _ - are kept; everything else is dropped. Returns '' when nothing
+ * Any plain text is kept (letters, digits, punctuation, emoji); control and invisible characters and < > are dropped. Returns '' when nothing
  * usable is left (shorter than 2 characters).
  */
 export function cleanTeamName(value) {
   if (typeof value !== 'string') return '';
   let s = value.normalize('NFC');
-  s = s.replace(/[^\p{L}\p{M}\p{N} _.-]/gu, '');
+  s = s.replace(/[\p{C}<>]/gu, ' '); // no control, invisible or direction-switching characters, no markup brackets
   s = s.replace(/\s+/g, ' ').trim();
   s = s.replace(/(\p{M}{2})\p{M}+/gu, '$1'); // no towers of stacked accents
-  s = s.replace(/^[^\p{L}\p{N}]+/u, ''); // must start with a letter or a digit
   s = Array.from(s).slice(0, TEAM_NAME_MAX).join('').trim();
   return Array.from(s).length >= TEAM_NAME_MIN ? s : '';
 }

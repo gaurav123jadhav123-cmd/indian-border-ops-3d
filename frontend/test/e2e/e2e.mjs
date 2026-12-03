@@ -120,9 +120,9 @@ try {
     check('room code pre-filled from the address', (await page.inputValue('#room')) === 'lobby1');
 
     // bad inputs
-    await page.fill('#room', 'bad room!');
+    await page.fill('#room', 'bad <room>!');
     await page.click('#deploy');
-    check('bad room code is refused', /Room code/.test(await text(page, '#lobby-error')));
+    check('bad room name is refused', /Room name/.test(await text(page, '#lobby-error')));
     await page.fill('#room', 'lobby1');
     await page.fill('#callsign', 'x');
     await page.click('#deploy');

@@ -163,9 +163,9 @@ test('an empty room code means the public room', () => {
   assert.equal(planMatch({ room: '   ' }).params.roomId, 'public');
 });
 
-test('a bad room code is refused with the old message', () => {
-  assert.deepEqual(planMatch({ room: 'bad room!' }), { ok: false, error: ROOM_ERROR });
-  assert.match(ROOM_ERROR, /^Room code/);
+test('a bad room name is refused with a clear message', () => {
+  assert.deepEqual(planMatch({ room: 'bad <room>!' }), { ok: false, error: ROOM_ERROR });
+  assert.match(ROOM_ERROR, /^Room name/);
 });
 
 test('solo: always a private room with bots', () => {
@@ -250,4 +250,9 @@ test('the result screen uses the border names and says when bots played', () => 
   const plain = describeResult({ mode: 'TDM', winnerTeam: 'bharat', scores: { bharat: 3, opfor: 1 }, players: [] }, { myId: 'x', team: 'opfor', names: null });
   assert.equal(plain.line, 'BHARAT 3  —  1 OPFOR');
   assert.equal(plain.title, 'DEFEAT');
+});
+
+test('a typed room name with spaces and any language is accepted', () => {
+  assert.equal(planMatch({ room: 'Siachen Wolves HQ' }).params.roomId, 'Siachen Wolves HQ');
+  assert.equal(planMatch({ room: 'सियाचिन 1' }).params.roomId, 'सियाचिन 1');
 });

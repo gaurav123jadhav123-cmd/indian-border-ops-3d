@@ -64,13 +64,15 @@ test('on a private address the address bar wins over env.js', () => {
   assert.equal(cfg.server, 'https://game.example.com');
 });
 
-test('room code: only letters, digits, _ and - up to 24 characters', () => {
+test('room name: plain text with spaces allowed, up to 24 characters, no markup', () => {
   const ok = (q) => resolveConfig({ location: loc(`http://localhost:8080/${q}`), env: {} }).room;
   assert.equal(ok('?room=alpha_1'), 'alpha_1');
   assert.equal(ok('?room=A-B'), 'A-B');
   assert.equal(ok('?room=' + 'x'.repeat(24)), 'x'.repeat(24));
   assert.equal(ok('?room=' + 'x'.repeat(25)), null);
-  assert.equal(ok('?room=bad%20room'), null);
+  assert.equal(ok('?room=my%20room'), 'my room');
+  assert.equal(ok('?room=%E0%A4%AE%E0%A5%87%E0%A4%B0%E0%A4%BE'), 'मेरा');
+  assert.equal(ok('?room=%20pad'), null);
   assert.equal(ok('?room=%3Cscript%3E'), null);
   assert.equal(ok('?room='), null);
   assert.equal(ok(''), null);

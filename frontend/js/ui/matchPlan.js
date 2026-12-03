@@ -6,8 +6,8 @@ import {
   sanitizeRoomSettings
 } from '../shared/teams.js';
 
-export const ROOM_RE = /^[A-Za-z0-9_-]{1,24}$/;
-export const ROOM_ERROR = 'Room code can only use letters, numbers, dash and underscore (up to 24 characters).';
+export const ROOM_RE = /^(?! )[\p{L}\p{M}\p{N}_ .-]{1,24}(?<! )$/u;
+export const ROOM_ERROR = 'Room name can use letters, numbers, spaces, dash, underscore and dot (up to 24 characters).';
 
 /** A few ideas for a border name. Tapping one fills the box; anything else may be typed instead. */
 export const NAME_SUGGESTIONS = Object.freeze([

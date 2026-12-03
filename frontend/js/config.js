@@ -13,7 +13,7 @@ export function isPrivateHost(hostname = '') {
 }
 
 const cleanUrl = (u) => (typeof u === 'string' ? u.trim().replace(/\/+$/, '') : '');
-const ROOM_RE = /^[A-Za-z0-9_-]{1,24}$/;
+const ROOM_RE = /^(?! )[\p{L}\p{M}\p{N}_ .-]{1,24}(?<! )$/u;
 
 export function resolveConfig({ location = globalThis.location, env = globalThis.__BORDER_OPS_ENV__ } = {}) {
   const params = new URLSearchParams(location.search || '');
