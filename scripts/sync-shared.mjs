@@ -10,7 +10,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const TARGETS = {
   'arsenal.js': ['backend/src/shared', 'server/src/shared', 'frontend/js/shared'],
   'token.js': ['backend/src/shared', 'server/src/shared'],
-  'world.js': ['server/src/shared', 'frontend/js/shared']
+  'world.js': ['server/src/shared', 'frontend/js/shared'],
+  'teams.js': ['server/src/shared', 'frontend/js/shared']
 };
 
 export function syncShared({ check = false, base = root } = {}) {

@@ -11,6 +11,7 @@
   <title>Indian Border Ops 3D</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
   <link rel="stylesheet" href="css/style.css">
 
   <!-- The 3D engine. Pinned to an exact version so an update upstream can never break the game. -->
@@ -35,5 +36,11 @@
     <noscript>This game needs JavaScript. Please turn it on in your browser settings.</noscript>
   </div>
   <script type="module" src="js/main.js"></script>
+  <script>
+    // lets the phone install the game as an app (only on the hosted https site, never while testing locally)
+    if ('serviceWorker' in navigator && location.protocol === 'https:') {
+      window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+    }
+  </script>
 </body>
 </html>

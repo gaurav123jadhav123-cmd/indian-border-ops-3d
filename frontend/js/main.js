@@ -1,6 +1,7 @@
 // The page: finds the servers, shows the lobby, and starts / ends matches.
 import { resolveConfig } from './config.js';
 import { createApi } from './net/api.js';
+import { fetchRoomInfo } from './net/roomInfo.js';
 import { Settings } from './settings.js';
 import { AudioEngine } from './audio.js';
 import { Lobby } from './ui/lobby.js';
@@ -69,19 +70,33 @@ export class App {
     doc.addEventListener('contextmenu', (e) => { if (this.game) e.preventDefault(); });
     win.addEventListener('pagehide', () => this.game?.stop());
 
+    // On a hosted (https) site, poke the game server now so a sleeping free server is already waking
+    // up while the player types a callsign.
+    if (win.location?.protocol === 'https:' && typeof win.fetch === 'function') {
+      try {
+        win.fetch(this.config.server, { mode: 'no-cors', cache: 'no-store' }).catch(() => {});
+      } catch { /* just a wake-up call: never a problem */ }
+    }
+
     this.overlays = new Overlays({ doc, root: this.$('overlay-root'), settings: this.settings, isTouch: this.isTouch });
     const canFullscreen = !!doc.documentElement.requestFullscreen;
     this.lobby = new Lobby({
       doc,
+      win,
       root: this.$('lobby'),
       api: this.api,
       isTouch: this.isTouch,
       onDeploy: (params) => this.startMatch(params),
       onGesture: () => this.onDeployTap(),
       onOpenSettings: () => this.overlays.showSettings({ onClose: () => this.overlays.close() }),
-      onFullscreen: canFullscreen ? () => this.enterFullscreen() : null
+      onFullscreen: canFullscreen ? () => this.enterFullscreen() : null,
+      // what is in a room (its two groups and border names) is asked of the game server before joining
+      roomLookup: (roomId, signal) => fetchRoomInfo({
+        baseUrl: this.config.server, roomId, signal, fetchImpl: typeof win.fetch === 'function' ? win.fetch.bind(win) : null
+      })
     });
-    if (this.config.room) this.lobby.roomInput.value = this.config.room;
+    if (this.config.room) this.lobby.setRoom(this.config.room); // a friend's invite link
+    this.lobby.start();
 
     // the lobby fills in while these load; each one fails quietly into its own message
     this.lobby.restore();

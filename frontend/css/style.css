@@ -584,3 +584,68 @@ body.touch .slot-row { justify-content: center; margin-top: 4px; }
 body.touch .slot-chip { padding: 7px 10px; font-size: 12px; }
 body.touch .kill-feed { font-size: 11px; }
 body.touch .prompt { bottom: 30%; }
+
+/* ------------------------------------------------------------------ teams, border names, bots and room setup */
+.tabs.two { grid-template-columns: repeat(2, 1fr); margin: 10px 0 6px; }
+.play-panel { margin-top: 6px; }
+.play-panel .field:first-child { margin-top: 4px; }
+
+button.ghost.small { padding: 7px 12px; font-size: 13px; }
+.invite-row { display: flex; gap: 8px; margin: 6px 0 2px; }
+.room-status { min-height: 1.45em; margin-top: 6px; color: #cbd5e1; }
+
+/* the two groups of a room */
+.groups { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 2px; }
+.group { padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255, 255, 255, 0.04); min-width: 0; }
+.group.full { opacity: 0.6; }
+.g-name { font-weight: 900; letter-spacing: 0.06em; text-transform: uppercase; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.g-count { margin-top: 3px; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.g-sub { margin-top: 1px; font-size: 11px; color: var(--muted); }
+
+/* segmented buttons: Auto | group | group, 1-5 players, Easy | Normal | Hard */
+.seg { display: flex; flex-wrap: wrap; gap: 6px; }
+.seg-btn {
+  flex: 1 1 0;
+  min-width: 44px;
+  min-height: 44px; /* a thumb-sized target */
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.seg-btn.on { background: rgba(255, 153, 51, 0.18); border-color: var(--saffron); color: #fff; }
+.seg-btn:disabled { opacity: 0.4; text-decoration: line-through; }
+.seg-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.picker .seg-btn { flex: 1 1 28%; }
+
+.setup { margin-top: 10px; padding-top: 2px; border-top: 1px solid var(--line); }
+.setup h3 { margin-top: 10px; }
+.setup .row.check { margin: 8px 0; }
+.setup .row .lbl { font-size: 14px; color: var(--text); }
+
+/* ideas for a border name */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+.chip-btn { padding: 7px 11px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: #cbd5e1; font-size: 12px; font-weight: 700; }
+.chip-btn:active { background: rgba(255, 153, 51, 0.2); border-color: var(--saffron); }
+input[type='text']:disabled { opacity: 0.55; }
+
+/* in the match: long border names, bot tags, group blocks in the scoreboard */
+.score-label { max-width: 18vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: uppercase; }
+.bot-tag { margin-left: 6px; padding: 0 5px; border-radius: 4px; font-style: normal; font-size: 9px; font-weight: 900; letter-spacing: 0.08em; color: #cbd5e1; background: rgba(148, 163, 184, 0.28); vertical-align: 1px; }
+.sb-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: uppercase; }
+.sb-team { display: flex; justify-content: space-between; gap: 8px; margin-top: 8px; padding: 3px 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.06); font-weight: 900; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; }
+.sb-team-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sb-team-score { font-variant-numeric: tabular-nums; }
+
+/* the result screen */
+.result-winner { text-align: center; font-size: 15px; font-weight: 900; letter-spacing: 0.14em; color: #fde68a; overflow-wrap: anywhere; }
+.result-sides { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; text-transform: uppercase; overflow-wrap: anywhere; }
+.result-dash { color: var(--muted); }
+.panel .hint.practice { color: #fde68a; }

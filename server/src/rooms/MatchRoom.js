@@ -19,6 +19,10 @@ import { AirdropManager, publicCrate } from '../systems/airdrop.js';
 import { DroneSystem } from '../systems/drones.js';
 import { ProjectileSystem } from '../systems/projectiles.js';
 import { cleanCallsign } from '../net/validate.js';
+import {
+  sanitizeRoomSettings, DEFAULT_TEAM_NAMES, otherTeam, sameTeamName, cleanTeamName
+} from '../shared/teams.js';
+import { BotManager } from '../bots/manager.js';
 
 const r1 = (v) => Math.round(v * 10) / 10;
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -33,20 +37,36 @@ export class MatchRoom {
    * @param {object} [o.rules]     gameplay numbers (see rules.js)
    * @param {() => number} [o.rng] random source, 0 <= n < 1
    * @param {() => number} [o.clock] monotonic milliseconds
-   * @param {number} [o.capacity]
+   * @param {number} [o.capacity]   most real players in the room
+   * @param {object} [o.settings]   { teamSize, bots, difficulty } from the room's creator. Without it the
+   *                                room is a classic one: no team limit and no bots.
+   * @param {boolean} [o.botsAllowed] the server-wide switch for bots (settings.bots alone is not enough)
+   * @param {() => number} [o.botBudget] how many more bots the server can afford (limits the bots of all rooms)
    * @param {(report: object, publicSummary: object) => void} [o.onEnd]
    */
   constructor({
     roomId, mode = 'TDM', rules = RULES, rng = Math.random,
-    clock = () => performance.now(), capacity, onEnd = null
+    clock = () => performance.now(), capacity, onEnd = null, settings = null, botsAllowed = false, botBudget = null
   }) {
     this.roomId = roomId;
     this.mode = mode === 'FFA' ? 'FFA' : 'TDM';
     this.rules = rules;
     this.rng = rng;
     this.clock = clock;
-    this.capacity = capacity ?? rules.roomCapacity;
+    this.settings = settings ? sanitizeRoomSettings(settings) : null;
+    this.teamSize = this.settings ? this.settings.teamSize : null; // players per team, bots included
+    const wanted = capacity ?? rules.roomCapacity;
+    this.capacity = this.teamSize ? Math.min(wanted, this.teamSize * 2) : wanted;
     this.onEnd = onEnd;
+
+    // Each team has one name. The first real player on a team may set it (once); after that it is fixed.
+    this.teams = {
+      bharat: { name: DEFAULT_TEAM_NAMES.bharat, claimed: false },
+      opfor: { name: DEFAULT_TEAM_NAMES.opfor, claimed: false }
+    };
+    this.creatorId = null; // identity of the first real player: the one who set the room's rules
+    this.botsSeen = false; // a match that ever had bots in it is practice, not ranked
+    this.botBudget = botBudget; // () => how many more bots the whole server may run
 
     const now = clock();
     this.matchId = `${roomId}-${crypto.randomBytes(6).toString('hex')}`;
@@ -67,6 +87,10 @@ export class MatchRoom {
     this.airdrops = new AirdropManager({ rules, rng, now });
     this.drones = new DroneSystem(this);
     this.projectiles = new ProjectileSystem(this);
+
+    this.bots = this.settings && this.settings.bots && botsAllowed
+      ? new BotManager(this, { difficulty: this.settings.difficulty })
+      : null;
   }
 
   // ------------------------------------------------------------------ roster
@@ -78,15 +102,22 @@ export class MatchRoom {
     return Array.from(this.players.values()).filter((p) => p.status !== 'left');
   }
 
+  /** Real players in the room (reconnecting ones included). Bots never fill a room or keep it alive. */
   presentCount() {
     let n = 0;
-    for (const p of this.players.values()) if (p.status !== 'left') n++;
+    for (const p of this.players.values()) if (!p.bot && p.status !== 'left') n++;
     return n;
   }
 
   connectedCount() {
     let n = 0;
-    for (const p of this.players.values()) if (p.connected) n++;
+    for (const p of this.players.values()) if (!p.bot && p.connected) n++;
+    return n;
+  }
+
+  botCount() {
+    let n = 0;
+    for (const p of this.players.values()) if (p.bot) n++;
     return n;
   }
 
@@ -94,17 +125,68 @@ export class MatchRoom {
     return this.presentCount() === 0;
   }
 
+  /** Real players and bots in each group. */
+  teamCounts() {
+    const c = { bharat: { humans: 0, bots: 0 }, opfor: { humans: 0, bots: 0 }, ffa: { humans: 0, bots: 0 } };
+    for (const p of this.players.values()) {
+      if (p.status === 'left') continue;
+      const slot = c[p.team];
+      if (!slot) continue;
+      if (p.bot) slot.bots++;
+      else slot.humans++;
+    }
+    return c;
+  }
+
+  /** The two border names, as everybody may see them. */
+  publicTeams() {
+    return {
+      bharat: { name: this.teams.bharat.name, claimed: this.teams.bharat.claimed },
+      opfor: { name: this.teams.opfor.name, claimed: this.teams.opfor.claimed }
+    };
+  }
+
   info() {
     return {
       roomId: this.roomId,
       mode: this.mode,
       players: this.presentCount(),
+      bots: this.botCount(),
       capacity: this.capacity,
+      teamSize: this.teamSize,
       ended: this.ended,
       timeLeftSec: Math.max(0, Math.ceil((this.endsAt - this.clock()) / 1000))
     };
   }
 
+  /** What a player about to join may look at: the groups, their names and how many places are open. */
+  preview() {
+    const c = this.teamCounts();
+    const size = this.teamSize ?? Math.ceil(this.capacity / 2);
+    const group = (id) => ({
+      name: this.teams[id].name,
+      claimed: this.teams[id].claimed,
+      humans: c[id].humans,
+      bots: c[id].bots,
+      size,
+      open: Math.max(0, size - c[id].humans)
+    });
+    return {
+      exists: true,
+      roomId: this.roomId,
+      mode: this.mode,
+      ended: this.ended,
+      teamSize: size,
+      bots: !!this.bots,
+      difficulty: this.settings ? this.settings.difficulty : null,
+      humans: this.presentCount(),
+      capacity: this.capacity,
+      timeLeftSec: Math.max(0, Math.ceil((this.endsAt - this.clock()) / 1000)),
+      teams: { bharat: group('bharat'), opfor: group('opfor') }
+    };
+  }
+
+  /** Classic rooms (no settings): keep the groups balanced. */
   pickTeam() {
     if (!this.teamMode) return 'ffa';
     let bharat = 0;
@@ -115,6 +197,62 @@ export class MatchRoom {
       else if (p.team === 'opfor') opfor++;
     }
     return bharat <= opfor ? 'bharat' : 'opfor';
+  }
+
+  /**
+   * Where does a new real player go? `requested` is 'auto', 'bharat' or 'opfor'.
+   * Returns { team } or { error }. A group that bots have filled makes room for the person.
+   */
+  reserveSlot(requested) {
+    if (!this.teamSize) {
+      if (this.presentCount() >= this.capacity) return { error: 'This match is full. Try another room.' };
+      return { team: this.pickTeam() };
+    }
+    const c = this.teamCounts();
+    if (!this.teamMode) {
+      if (c.ffa.humans >= this.capacity) return { error: 'This match is full. Try another room.' };
+      if (c.ffa.humans + c.ffa.bots >= this.capacity && this.bots) this.bots.makeRoom('ffa');
+      return { team: 'ffa' };
+    }
+
+    if (this.presentCount() >= this.capacity) return { error: 'This match is full. Try another room.' };
+    const size = this.teamSize;
+    let team = null;
+    if (requested === 'bharat' || requested === 'opfor') {
+      if (c[requested].humans >= size) {
+        const other = otherTeam(requested);
+        if (c[other].humans >= size) return { error: 'This match is full. Try another room.' };
+        return { error: `${this.teams[requested].name} is full (${size}/${size}). Pick the other group.` };
+      }
+      team = requested;
+    } else {
+      const order = c.bharat.humans <= c.opfor.humans ? ['bharat', 'opfor'] : ['opfor', 'bharat'];
+      team = order.find((t) => c[t].humans < size) ?? null;
+      if (!team) return { error: 'This match is full. Try another room.' };
+    }
+    if (c[team].humans + c[team].bots >= size && this.bots) this.bots.makeRoom(team);
+    return { team };
+  }
+
+  /**
+   * Give a group its name. Each group has exactly one name: the first person to set it wins and it
+   * stays. The two groups can never share a name. Returns true when the name was set.
+   */
+  claimTeamName(team, raw, notices) {
+    const name = cleanTeamName(raw);
+    if (!name || !this.teamMode || !this.teams[team]) return false;
+    const t = this.teams[team];
+    if (t.claimed) {
+      if (!sameTeamName(t.name, name)) notices.push(`${t.name} already has its name.`);
+      return false;
+    }
+    if (sameTeamName(this.teams[otherTeam(team)].name, name)) {
+      notices.push('That name is already used by the other group.');
+      return false;
+    }
+    t.name = name;
+    t.claimed = true;
+    return true;
   }
 
   uniqueCallsign(wanted, identityId) {
@@ -141,33 +279,57 @@ export class MatchRoom {
 
   /**
    * Add a player (or hand an existing player to a new connection).
-   * identity = { id, name, userId, guest }.  Returns { ok, player, resumed } | { ok:false, error }.
+   * identity = { id, name, userId, guest }.  Returns { ok, player, resumed, teamNotice } | { ok:false, error }.
+   * team: 'auto' | 'bharat' | 'opfor'. teamName names the player's own group, enemyName the other one
+   * (only the room's creator may do that).
    */
-  join(conn, identity, { loadout, resumeKey = null } = {}, now = this.clock()) {
+  join(conn, identity, {
+    loadout, resumeKey = null, team = 'auto', teamName = null, enemyName = null
+  } = {}, now = this.clock()) {
     if (this.ended) return { ok: false, error: 'This match has already ended.' };
 
     const returning = this.findReturning(identity.id, resumeKey);
     if (returning) {
       this.attach(returning, conn, identity, now);
-      return { ok: true, player: returning, resumed: true };
-    }
-    if (this.presentCount() >= this.capacity) {
-      return { ok: false, error: 'This match is full. Try another room.' };
+      return { ok: true, player: returning, resumed: true, teamNotice: null };
     }
 
+    const slot = this.reserveSlot(team);
+    if (slot.error) return { ok: false, error: slot.error };
+
+    const first = this.creatorId === null;
+    const p = this.makePlayer({
+      conn, identity, team: slot.team, loadout, callsign: this.uniqueCallsign(identity.name, identity.id), now
+    });
+    this.players.set(p.id, p);
+    if (first) this.creatorId = identity.id;
+
+    const notices = [];
+    let changed = this.claimTeamName(p.team, teamName, notices);
+    if (first && enemyName && this.teamMode) changed = this.claimTeamName(otherTeam(p.team), enemyName, notices) || changed;
+    if (changed) this.broadcast('teams_updated', { teams: this.publicTeams() }, { exceptId: p.id });
+
+    if (first && this.bots) this.bots.fillNow(now); // a new room starts with full groups
+    return { ok: true, player: p, resumed: false, teamNotice: notices.length ? notices.join(' ') : null };
+  }
+
+  /** A complete soldier, equipped and standing at a spawn point. */
+  makePlayer({ conn, identity, team, loadout, callsign, now, bot = false }) {
     const p = {
       id: `p${this.playerSeq}`,
       resumeKey: crypto.randomBytes(16).toString('hex'),
       identityId: identity.id,
       userId: identity.userId ?? null,
       isGuest: !!identity.guest,
-      callsign: this.uniqueCallsign(identity.name, identity.id),
-      team: this.pickTeam(),
+      callsign,
+      team,
       conn,
       connected: true,
       status: 'active', // active | grace (disconnected, may come back) | left
       disconnectedAt: 0,
       joinedAt: now,
+      bot,
+      brain: null,
 
       x: 0, y: 0, z: 0, yaw: 0, pitch: 0,
       stance: 'stand', lean: 0, sprinting: false, ads: false,
@@ -200,12 +362,29 @@ export class MatchRoom {
       droneId: null
     };
     this.playerSeq += 1;
-    this.players.set(p.id, p);
-
     this.equipBaseLoadout(p);
     this.placeAtSpawn(p, now);
     p.invulnUntil = now + this.rules.spawnProtectionMs;
-    return { ok: true, player: p, resumed: false };
+    return p;
+  }
+
+  /** Called by the bot manager. A bot is a player without a socket. */
+  addBotPlayer({ team, callsign, loadout }, now = this.clock()) {
+    if (this.ended) return null;
+    const id = `bot#${this.playerSeq}`;
+    const conn = { id: `bot_${this.playerSeq}`, send() {}, disconnect() {} };
+    const p = this.makePlayer({
+      conn,
+      identity: { id, name: callsign, userId: null, guest: true },
+      team: this.teamMode ? team : 'ffa',
+      loadout,
+      callsign: this.uniqueCallsign(callsign, id),
+      now,
+      bot: true
+    });
+    this.players.set(p.id, p);
+    this.botsSeen = true;
+    return p;
   }
 
   attach(p, conn, identity, now) {
@@ -258,11 +437,12 @@ export class MatchRoom {
     p.reload = null;
     p.heal = null;
     this.endPilotedDrone(p, 'owner_left');
+    if (!p.bot && this.bots) this.bots.noteHumanLeft(now);
   }
 
   // --------------------------------------------------------------- messaging
   sendTo(p, event, payload, volatile = false) {
-    if (!p || !p.connected || !p.conn) return;
+    if (!p || p.bot || !p.connected || !p.conn) return; // bots have no socket
     try {
       p.conn.send(event, payload, volatile ? { volatile: true } : undefined);
     } catch { /* one broken socket must never stop the simulation */ }
@@ -354,6 +534,7 @@ export class MatchRoom {
       x: r2(s.x), y: r2(s.y), z: r2(s.z), yaw: r2(s.yaw), pitch: 0,
       epoch: p.epoch, protectedMs: this.rules.spawnProtectionMs
     });
+    if (p.bot && this.bots) this.bots.noteRespawn(p, now);
   }
 
   // ----------------------------------------------------------- player input
@@ -494,6 +675,7 @@ export class MatchRoom {
     } else {
       this.fireBullet(p, w, eye, aim, now);
     }
+    if (this.bots) this.bots.noteShot(p, w, now);
 
     if (ammo.mag === 0) this.startReload(p, now); // automatic reload on an empty magazine
   }
@@ -560,6 +742,7 @@ export class MatchRoom {
       id: m.id, x: r2(m.x), y: r2(m.targetY), z: r2(m.z), etaMs: m.etaMs,
       radius: this.rules.missile.radius, caller: p.callsign, callerId: p.id
     });
+    if (this.bots) this.bots.noteMissile(m, p, now);
   }
 
   // ------------------------------------------------------------------ drones
@@ -736,6 +919,8 @@ export class MatchRoom {
       src: src ? { x: r1(src.x), z: r1(src.z) } : null
     });
 
+    if (this.bots) this.bots.noteDamage(attacker, target, src, armorBypass, now);
+
     const killed = target.hp <= 0;
     if (external) {
       this.sendTo(attacker, 'hit_confirm', {
@@ -785,6 +970,7 @@ export class MatchRoom {
       headshot: !!headshot,
       suicide
     });
+    if (this.bots) this.bots.noteKill(suicide ? null : killer, victim, now);
 
     if (!this.finishRequested) {
       if (this.teamMode) {
@@ -800,6 +986,7 @@ export class MatchRoom {
     const now = this.clock();
     const owner = this.players.get(ownerId) ?? null;
     this.broadcast('explosion', { x: r2(x), y: r2(y), z: r2(z), radius, kind });
+    if (this.bots) this.bots.noteExplosion(x, z, owner, now);
 
     for (const t of this.players.values()) {
       if (!t.alive || !t.connected) continue;
@@ -844,6 +1031,8 @@ export class MatchRoom {
       }
     }
 
+    if (this.bots) this.bots.update(dt, now);
+
     for (const ev of this.airdrops.update(dt, now)) {
       this.broadcast(ev.type, publicCrate(ev.crate));
     }
@@ -882,7 +1071,8 @@ export class MatchRoom {
       kills: o.kills,
       deaths: o.deaths,
       prot: now < o.invulnUntil,
-      drone: !!o.droneId
+      drone: !!o.droneId,
+      bot: !!o.bot
     };
   }
 
@@ -943,13 +1133,13 @@ export class MatchRoom {
     this.snapshotSeq += 1;
     const shared = this.sharedSnapshot(now);
     for (const p of this.players.values()) {
-      if (!p.connected) continue;
+      if (!p.connected || p.bot) continue;
       // volatile: an old snapshot is worthless, so a congested socket may simply drop it
       this.sendTo(p, 'state_snapshot', { ...shared, me: this.privateState(p, now) }, true);
     }
   }
 
-  joinPayload(p, resumed, now = this.clock()) {
+  joinPayload(p, resumed, now = this.clock(), teamNotice = null) {
     const r = this.rules;
     return {
       playerId: p.id,
@@ -958,6 +1148,10 @@ export class MatchRoom {
       roomId: this.roomId,
       mode: this.mode,
       team: p.team,
+      teams: this.publicTeams(),
+      settings: this.settings ? { ...this.settings, bots: !!this.bots } : null,
+      creator: p.identityId === this.creatorId,
+      teamNotice,
       callsign: p.callsign,
       spawn: { x: r2(p.x), y: r2(p.y), z: r2(p.z), yaw: r2(p.yaw), pitch: r2(p.pitch) },
       epoch: p.epoch,
@@ -995,6 +1189,7 @@ export class MatchRoom {
       kills: p.kills,
       deaths: p.deaths,
       headshots: p.headshots,
+      bot: !!p.bot,
       present: p.status !== 'left'
     };
   }
@@ -1040,13 +1235,16 @@ export class MatchRoom {
       winnerId,
       winnerCallsign,
       scores: this.teamMode ? { ...this.scores } : null,
+      teams: this.publicTeams(),
+      // a match that had bots in it is practice: it does not count on the leaderboard
+      ranked: !this.botsSeen,
       players: rows
     };
     // The backend also learns which rows belong to registered accounts. Clients never see that.
     const report = {
       ...publicSummary,
       endedAt: new Date().toISOString(),
-      players: all.map((p) => ({ ...this.row(p), userId: p.userId, guest: p.isGuest }))
+      players: all.filter((p) => !p.bot).map((p) => ({ ...this.row(p), userId: p.userId, guest: p.isGuest }))
     };
     this.endInfo = publicSummary;
 

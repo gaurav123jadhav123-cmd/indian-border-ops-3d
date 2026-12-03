@@ -149,6 +149,7 @@ export class ProjectileSystem {
       });
     } else {
       room.broadcast('smoke_deployed', { x: r2(g.x), y: r2(g.y), z: r2(g.z), ms: room.rules.grenade.smokeMs });
+      if (room.bots) room.bots.noteSmoke(g.x, g.y, g.z, room.rules.grenade.smokeMs, room.clock());
     }
   }
 

@@ -11,6 +11,8 @@ export class RoomManager {
     clock = () => performance.now(),
     maxRooms = rules.maxRooms,
     capacity = rules.roomCapacity,
+    botsAllowed = false,
+    maxBots = 40,
     endedLingerMs = 20000,
     onMatchEnd = null,
     log = silent,
@@ -22,6 +24,8 @@ export class RoomManager {
     this.clock = clock;
     this.maxRooms = maxRooms;
     this.capacity = capacity;
+    this.botsAllowed = botsAllowed;
+    this.maxBots = maxBots;
     this.endedLingerMs = endedLingerMs;
     this.onMatchEnd = onMatchEnd;
     this.log = log;
@@ -39,7 +43,7 @@ export class RoomManager {
    * The room a joining player should go to. A finished room under the same id is replaced by a
    * fresh match, which is how "Play again" works. Returns { room } or { error }.
    */
-  acquire(roomId, mode) {
+  acquire(roomId, mode, settings = null) {
     let room = this.rooms.get(roomId);
     if (room && room.ended) room = null;
     if (!room) {
@@ -54,12 +58,29 @@ export class RoomManager {
         rng: this.rng,
         clock: this.clock,
         capacity: this.capacity,
+        settings, // only the player who creates the room decides these
+        botsAllowed: this.botsAllowed,
+        botBudget: () => Math.max(0, this.maxBots - this.botTotal()),
         onEnd: (report, summary) => this.matchEnded(report, summary)
       });
       this.rooms.set(roomId, room);
       this.log.info(`room ${roomId} created (${room.mode})`);
     }
     return { room };
+  }
+
+  /** Bots running across all matches (they share one budget so a busy server stays smooth). */
+  botTotal() {
+    let n = 0;
+    for (const room of this.rooms.values()) n += room.botCount();
+    return n;
+  }
+
+  /** What the lobby may show about a room before somebody joins it, or null when there is none. */
+  preview(roomId) {
+    const room = this.rooms.get(roomId);
+    if (!room || room.ended) return null;
+    return room.preview();
   }
 
   matchEnded(report, summary) {
@@ -128,8 +149,12 @@ export class RoomManager {
 
   stats() {
     let players = 0;
-    for (const room of this.rooms.values()) players += room.connectedCount();
-    return { rooms: this.rooms.size, players };
+    let bots = 0;
+    for (const room of this.rooms.values()) {
+      players += room.connectedCount();
+      bots += room.botCount();
+    }
+    return { rooms: this.rooms.size, players, bots };
   }
 
   list() {

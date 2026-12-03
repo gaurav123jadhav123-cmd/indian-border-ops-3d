@@ -5,7 +5,7 @@
 // "is this still the connection that owns the player?" -> room logic, all inside try/catch so
 // one hostile or malformed packet can never crash the process.
 import { performance } from 'node:perf_hooks';
-import { verifyToken } from '../shared/token.js';
+import { verifyToken, tokenProblem } from '../shared/token.js';
 import { RateLimiter, SOCKET_LIMITS } from './rateLimit.js';
 import {
   sanitizeJoin, sanitizeMove, sanitizeSlot, sanitizeShoot, sanitizeThrow, sanitizeMissile,
@@ -59,6 +59,7 @@ export function attachSocket(socket, { manager, secret, clock = () => performanc
 
       const claims = verifyToken(req.token, secret);
       if (!claims || claims.role === 'server' || typeof claims.sub !== 'string' || !claims.sub) {
+        log.warn(`join refused: login token is ${tokenProblem(req.token, secret) ?? 'not a player token'} (SHARED_SECRET must be identical on the backend and the game server)`);
         return fail('Your session expired. Please sign in again.');
       }
 
@@ -69,7 +70,7 @@ export function attachSocket(socket, { manager, secret, clock = () => performanc
         ctx.player = null;
       }
 
-      const acquired = manager.acquire(req.roomId, req.mode);
+      const acquired = manager.acquire(req.roomId, req.mode, req.settings);
       if (acquired.error) return fail(acquired.error);
 
       const identity = {
@@ -78,12 +79,18 @@ export function attachSocket(socket, { manager, secret, clock = () => performanc
         userId: claims.guest ? null : claims.sub,
         guest: !!claims.guest
       };
-      const result = acquired.room.join(conn, identity, { loadout: req.loadout, resumeKey: req.resumeKey });
+      const result = acquired.room.join(conn, identity, {
+        loadout: req.loadout,
+        resumeKey: req.resumeKey,
+        team: req.team,
+        teamName: req.teamName,
+        enemyName: req.enemyName
+      });
       if (!result.ok) return fail(result.error);
 
       ctx.room = acquired.room;
       ctx.player = result.player;
-      conn.send('match_joined', ctx.room.joinPayload(result.player, result.resumed));
+      conn.send('match_joined', ctx.room.joinPayload(result.player, result.resumed, undefined, result.teamNotice));
       reply({ ok: true });
     } catch (err) {
       log.error('join_match failed', err);

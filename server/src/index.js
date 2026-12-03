@@ -5,6 +5,8 @@ import { loadConfig } from './config.js';
 import { RoomManager } from './rooms/RoomManager.js';
 import { attachSocket } from './net/handlers.js';
 import { createReporter } from './net/report.js';
+import { createHttpHandler } from './net/httpApi.js';
+import { secretFingerprint } from './shared/token.js';
 
 const config = loadConfig();
 
@@ -23,23 +25,25 @@ const reportMatch = createReporter({ backendUrl: config.backendUrl, secret: conf
 const manager = new RoomManager({
   maxRooms: config.maxRooms,
   capacity: config.roomCapacity,
+  botsAllowed: config.bots,
+  maxBots: config.maxBots,
   log,
   onMatchEnd: (report) => {
-    // Matches with only guests have nothing to record.
-    if (report.players.some((p) => p.userId)) reportMatch(report);
+    // Matches with bots are practice and never count. Matches with only guests have nothing to record.
+    if (report.ranked && report.players.some((p) => p.userId)) reportMatch(report);
   }
 });
 
-const httpServer = http.createServer((req, res) => {
-  const headers = { 'Access-Control-Allow-Origin': '*' };
-  if (req.url === '/health') {
-    res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ status: 'ok', service: 'indian-border-ops-game-server', ...manager.stats() }));
-    return;
-  }
-  res.writeHead(200, { ...headers, 'Content-Type': 'text/plain' });
-  res.end('Indian Border Ops 3D - authoritative game server');
-});
+const httpServer = http.createServer(createHttpHandler({
+  manager,
+  health: () => ({
+    status: 'ok',
+    service: 'indian-border-ops-game-server',
+    secretCheck: secretFingerprint(config.secret),
+    botsEnabled: config.bots,
+    ...manager.stats() // rooms, players and how many bots are playing right now
+  })
+}));
 
 const io = new Server(httpServer, {
   cors: { origin: config.corsOrigins, methods: ['GET', 'POST'] },

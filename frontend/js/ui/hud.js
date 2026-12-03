@@ -201,9 +201,11 @@ export class Hud {
     setText(this.timer, fmtClock(state.timeLeftSec));
     if (teamMode) {
       setClass(this.scoreBox, 'ffa', false);
+      setText(this.labelA, state.teamName('bharat'));
+      setText(this.labelB, state.teamName('opfor'));
       setText(this.scoreA, state.scores.bharat);
       setText(this.scoreB, state.scores.opfor);
-      setText(this.modeLine, `Team Deathmatch · first to ${state.rules.tdmScoreLimit ?? '-'}`);
+      setText(this.modeLine, `Team Deathmatch · first to ${state.rules.tdmScoreLimit ?? '-'}${state.hasBots() ? ' · with bots' : ''}`);
       setClass(this.labelA, 'mine', state.team === 'bharat');
       setClass(this.labelB, 'mine', state.team === 'opfor');
     } else {
@@ -214,7 +216,7 @@ export class Hud {
       setText(this.scoreA, me.kills);
       setText(this.labelB, top && top.id !== state.myId ? top.callsign.slice(0, 10) : 'LEAD');
       setText(this.scoreB, top ? top.kills : 0);
-      setText(this.modeLine, `Free For All · first to ${state.rules.ffaKillLimit ?? '-'} kills`);
+      setText(this.modeLine, `Free For All · first to ${state.rules.ffaKillLimit ?? '-'} kills${state.hasBots() ? ' · with bots' : ''}`);
     }
 
     // vitals
@@ -396,17 +398,33 @@ export class Hud {
   }
 
   renderScoreboard(state) {
-    const rows = [...state.players.values()].map((e) => e.data).sort((a, b) => b.kills - a.kills || a.deaths - b.deaths || a.callsign.localeCompare(b.callsign));
+    const h = (tag, props, ...kids) => el(this.doc, tag, props, ...kids);
+    const byKills = (a, b) => b.kills - a.kills || a.deaths - b.deaths || a.callsign.localeCompare(b.callsign);
+    const all = [...state.players.values()].map((e) => e.data);
     const teamMode = state.mode === 'TDM';
-    const head = el(this.doc, 'div', { class: 'sb-row sb-head' },
-      el(this.doc, 'span', { class: 'sb-name', text: 'PLAYER' }),
-      el(this.doc, 'span', { text: 'K' }), el(this.doc, 'span', { text: 'D' }));
-    const lines = rows.slice(0, 16).map((p) => el(this.doc, 'div', { class: `sb-row${p.id === state.myId ? ' me' : ''}${p.alive ? '' : ' dead'}` },
-      el(this.doc, 'span', { class: `sb-name ${teamMode ? (p.team === 'bharat' ? 'team-bharat' : 'team-opfor') : ''}`, text: p.callsign }),
-      el(this.doc, 'span', { text: p.kills }), el(this.doc, 'span', { text: p.deaths })));
+    const head = h('div', { class: 'sb-row sb-head' }, h('span', { class: 'sb-name', text: 'PLAYER' }), h('span', { text: 'K' }), h('span', { text: 'D' }));
+    const line = (p) => h('div', { class: `sb-row${p.id === state.myId ? ' me' : ''}${p.alive ? '' : ' dead'}` },
+      h('span', { class: `sb-name${teamMode ? (p.team === 'bharat' ? ' team-bharat' : ' team-opfor') : ''}` }, p.callsign, p.bot ? h('i', { class: 'bot-tag', text: 'BOT' }) : null),
+      h('span', { text: p.kills }), h('span', { text: p.deaths }));
+
+    if (!teamMode) {
+      this.scoreboard.replaceChildren(
+        h('div', { class: 'sb-title', text: 'FREE FOR ALL' }),
+        head, ...all.sort(byKills).slice(0, 12).map(line));
+      return;
+    }
+
+    // two groups, your own first, each with its border name and score
+    const mine = state.team === 'opfor' ? 'opfor' : 'bharat';
+    const sections = [mine, mine === 'bharat' ? 'opfor' : 'bharat'].flatMap((team) => [
+      h('div', { class: `sb-team team-${team}` },
+        h('span', { class: 'sb-team-name', text: state.teamName(team) }),
+        h('span', { class: 'sb-team-score', text: String(state.scores?.[team] ?? 0) })),
+      ...all.filter((p) => p.team === team).sort(byKills).slice(0, 8).map(line)
+    ]);
     this.scoreboard.replaceChildren(
-      el(this.doc, 'div', { class: 'sb-title', text: teamMode ? `BHARAT ${state.scores?.bharat ?? 0}  —  ${state.scores?.opfor ?? 0} OPFOR` : 'FREE FOR ALL' }),
-      head, ...lines);
+      h('div', { class: 'sb-title', text: `${state.teamName('bharat')} ${state.scores?.bharat ?? 0}  —  ${state.scores?.opfor ?? 0} ${state.teamName('opfor')}` }),
+      head, ...sections);
   }
 }
 

@@ -105,6 +105,18 @@ test('the web app manifest is valid JSON with an icon that exists', () => {
   for (const icon of manifest.icons ?? []) assert.ok(fs.existsSync(path.join(ROOT, icon.src)), icon.src);
 });
 
+test('the manifest has what an Android installer needs: PNG icons (192 and 512), an id, and a service worker', () => {
+  const manifest = JSON.parse(read(path.join(ROOT, 'manifest.webmanifest')));
+  const png = (size) => (manifest.icons ?? []).some((i) => i.type === 'image/png' && i.sizes === `${size}x${size}` && /any/.test(i.purpose ?? 'any'));
+  assert.ok(png(192) && png(512));
+  assert.ok((manifest.icons ?? []).some((i) => i.purpose === 'maskable'));
+  assert.ok(manifest.id && manifest.lang);
+  const sw = read(path.join(ROOT, 'sw.js'));
+  assert.match(sw, /addEventListener\('fetch'/);
+  assert.match(sw, /socket\.io/); // the live game connection is never intercepted
+  assert.match(read(path.join(ROOT, 'index.html')), /serviceWorker/);
+});
+
 test('the stylesheet loads nothing from other websites', () => {
   const css = read(path.join(ROOT, 'css', 'style.css'));
   assert.equal(/url\(\s*['"]?https?:/.test(css), false);

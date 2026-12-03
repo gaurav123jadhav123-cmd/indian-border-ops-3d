@@ -5,37 +5,94 @@ import {
   ARSENAL as BUNDLED_ARSENAL, SLOT_RULES as BUNDLED_RULES, LOADOUT_SLOTS,
   sanitizeLoadout, isAllowedForSlot
 } from '../shared/arsenal.js';
+import { DIFFICULTIES, TEAM_NAME_MAX, TEAM_SIZE_DEFAULT, sameTeamName, sanitizeRoomSettings } from '../shared/teams.js';
 import { el, setChildren, storage } from '../util.js';
+import {
+  NAME_SUGGESTIONS, ROOM_ERROR, ROOM_RE, SIZE_CHOICES, describeRoom, groupChoices, inviteLink, nameRules, planMatch,
+  usableTeam
+} from './matchPlan.js';
 
 export const SESSION_KEY = 'bop.session.v1';
 const PREFS_KEY = 'bop.lobby.v1';
-const ROOM_RE = /^[A-Za-z0-9_-]{1,24}$/;
 const CALLSIGN_RE = /^[A-Za-z0-9_.-]{2,18}$/;
+
+const LOOKUP_DEBOUNCE_MS = 450; // wait for the player to stop typing the room code
+const POLL_MS = 7000;           // how often the open room is looked at again while the lobby is showing
+const POLL_BUSY_MS = 20000;
+const DIFFICULTY_LABELS = { easy: 'Easy', normal: 'Normal', hard: 'Hard' };
 
 const SLOT_LABELS = { primary: 'Primary weapon', secondary: 'Sidearm', launcher: 'Launcher' };
 const MODES = [
-  { id: 'TDM', label: 'Team Deathmatch', hint: 'Bharat vs OPFOR. First team to the score limit wins.' },
+  { id: 'TDM', label: 'Team Deathmatch', hint: 'Two groups fight for the score limit. Give your border a name and pick a group.' },
   { id: 'FFA', label: 'Free For All', hint: 'Every soldier for themselves. First to the kill limit wins.' }
 ];
 
+/** Segmented buttons ("Easy | Normal | Hard"). Rebuilt only when something about them changed, so a tap is never lost. */
+function renderSeg(doc, node, options, value, onPick) {
+  const sig = JSON.stringify([options.map((o) => [o.value, o.label, !!o.disabled]), value]);
+  if (node._sig === sig) return;
+  node._sig = sig;
+  node.replaceChildren(...options.map((o) => el(doc, 'button', {
+    type: 'button',
+    class: `seg-btn${o.value === value ? ' on' : ''}`,
+    text: o.label,
+    disabled: o.disabled ? true : null,
+    'aria-pressed': o.value === value ? 'true' : 'false',
+    dataset: { value: String(o.value) },
+    onclick: () => onPick(o.value)
+  })));
+}
+
 export class Lobby {
-  constructor({ doc, root, api, isTouch = false, onDeploy, onGesture = () => {}, onOpenSettings = () => {}, onFullscreen = null }) {
+  /**
+   * roomLookup  optional: (roomId, signal) => Promise<{ status, info }>, asks the game server what is in a room
+   *             (see net/roomInfo.js). Without it the lobby simply never shows room details.
+   */
+  constructor({
+    doc, root, api, isTouch = false, onDeploy, onGesture = () => {}, onOpenSettings = () => {}, onFullscreen = null,
+    roomLookup = null, win = globalThis.window ?? null, timers = null
+  }) {
     this.doc = doc;
     this.root = root;
     this.api = api;
+    this.win = win;
     this.isTouch = isTouch;
     this.onDeploy = onDeploy;
     this.onGesture = onGesture; // runs inside the tap on DEPLOY: the only moment a browser allows sound / full screen
     this.onOpenSettings = onOpenSettings;
     this.onFullscreen = onFullscreen;
+    this.roomLookup = roomLookup;
+    this.timers = timers ?? {
+      set: (fn, ms) => globalThis.setTimeout(fn, ms),
+      clear: (id) => globalThis.clearTimeout(id)
+    };
 
     this.session = null;
     this.tab = 'guest'; // guest | login | register
     this.busy = false;
     this.arsenal = BUNDLED_ARSENAL;
     this.slotRules = BUNDLED_RULES;
-    this.prefs = { callsign: '', mode: 'TDM', room: 'public', loadout: {}, ...(storage.get(PREFS_KEY, {}) || {}) };
+    this.prefs = {
+      callsign: '', mode: 'TDM', room: 'public', loadout: {},
+      play: 'room', teamSize: TEAM_SIZE_DEFAULT, bots: true, difficulty: 'normal', myName: '', enemyName: '',
+      ...(storage.get(PREFS_KEY, {}) || {})
+    };
     this.loadout = sanitizeLoadout(this.prefs.loadout);
+
+    // what the player picked for the match
+    const settings = sanitizeRoomSettings({ teamSize: this.prefs.teamSize, bots: this.prefs.bots, difficulty: this.prefs.difficulty });
+    this.play = this.prefs.play === 'solo' ? 'solo' : 'room'; // 'solo' = private match against bots, 'room' = a room code
+    this.team = 'auto';                                         // auto | bharat | opfor
+    this.size = settings.teamSize;
+    this.bots = settings.bots;
+    this.difficulty = settings.difficulty;
+    this.creating = true;                                       // will this player set the room up? (nobody is there yet)
+
+    // what the game server said about the room in the box
+    this.lookup = { status: 'idle', info: null, roomId: '' };
+    this.lookupSeq = 0;
+    this.lookupAbort = null;
+    this.lookupTimer = null;
     this.build();
   }
 
@@ -133,18 +190,95 @@ export class Lobby {
       ...MODES.map((m) => h('option', { value: m.id, text: m.label })));
     this.modeSelect.value = MODES.some((m) => m.id === this.prefs.mode) ? this.prefs.mode : 'TDM';
     this.modeHint = h('div', { class: 'hint' });
+    this.modeSelect.addEventListener('change', () => { this.updateModeHint(); this.renderMatch(); });
+    this.updateModeHint();
+
+    // two ways to play: alone against bots, or in a room (friends, strangers, and bots for the empty places)
+    this.playTabs = h('div', { class: 'tabs two', role: 'tablist', id: 'play-tabs' },
+      ...[['solo', 'Solo vs bots'], ['room', 'Room']].map(([id, label]) => h('button', {
+        type: 'button', class: 'tab', id: `tab-${id}`, role: 'tab', dataset: { play: id }, text: label,
+        onclick: () => this.setPlay(id)
+      })));
+
+    this.soloPanel = h('div', { class: 'play-panel', id: 'solo-panel' },
+      h('div', { class: 'hint', text: 'A private match for you alone. Bots fill your group and the enemy group, and they play like real soldiers.' }));
+
     this.roomInput = h('input', {
       id: 'room', type: 'text', value: this.prefs.room || 'public', maxlength: '24',
       autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', 'aria-label': 'Room code'
     });
-    this.modeSelect.addEventListener('change', () => this.updateModeHint());
-    this.updateModeHint();
-    const matchCard = h('section', { class: 'card' },
+    this.roomInput.addEventListener('input', () => this.onRoomInput());
+    this.inviteBtn = h('button', { class: 'ghost small', type: 'button', id: 'btn-invite', text: 'Invite friends', onclick: () => this.shareInvite() });
+    this.inviteNote = h('div', { class: 'hint', id: 'invite-note', role: 'status' });
+    this.roomStatus = h('div', { class: 'hint room-status', id: 'room-status', role: 'status' });
+    this.groupsBox = h('div', { class: 'groups hidden', id: 'groups' });
+    this.roomPanel = h('div', { class: 'play-panel', id: 'room-panel' },
+      h('label', { class: 'field' }, h('span', { text: 'Room' }), this.roomInput),
+      h('div', { class: 'hint', text: 'Friends who type the same room code land in the same match.' }),
+      h('div', { class: 'invite-row' }, this.inviteBtn),
+      this.inviteNote,
+      this.roomStatus,
+      this.groupsBox);
+
+    // which group to join (anybody may join either one)
+    this.pickerSeg = h('div', { class: 'seg', id: 'team-picker', role: 'group', 'aria-label': 'Group' });
+    this.pickerWrap = h('div', { class: 'field picker', id: 'picker-wrap' },
+      h('span', { text: 'Your group' }), this.pickerSeg,
+      h('div', { class: 'hint', id: 'picker-hint', text: 'Pick any group you like. Auto joins the smaller one.' }));
+
+    // the room's rules, for whoever sets the room up
+    this.sizeSeg = h('div', { class: 'seg', id: 'size-picker', role: 'group', 'aria-label': 'Group size' });
+    this.sizeLabel = h('span', { text: 'Players per group' });
+    this.botsInput = h('input', { id: 'bots-toggle', type: 'checkbox', 'aria-label': 'Fill empty places with bots' });
+    this.botsInput.checked = this.bots;
+    this.botsInput.addEventListener('change', () => { this.bots = this.botsInput.checked; this.renderMatch(); });
+    this.botsRow = h('label', { class: 'row check', id: 'bots-row' }, h('span', { class: 'lbl', text: 'Fill empty places with bots' }), this.botsInput);
+    this.diffSeg = h('div', { class: 'seg', id: 'difficulty-picker', role: 'group', 'aria-label': 'Bot skill' });
+    this.diffField = h('div', { class: 'field', id: 'difficulty-field' }, h('span', { text: 'Bot skill' }), this.diffSeg);
+    this.setupHint = h('div', { class: 'hint', id: 'setup-hint' });
+    this.setupBox = h('div', { class: 'setup', id: 'setup' },
+      h('h3', { text: 'Match setup' }),
+      h('div', { class: 'field' }, this.sizeLabel, this.sizeSeg),
+      this.botsRow,
+      this.diffField,
+      this.setupHint);
+
+    const matchCard = h('section', { class: 'card', id: 'match-card' },
       h('h2', { text: 'Match' }),
       h('label', { class: 'field' }, h('span', { text: 'Mode' }), this.modeSelect),
       this.modeHint,
-      h('label', { class: 'field' }, h('span', { text: 'Room' }), this.roomInput),
-      h('div', { class: 'hint', text: 'Friends who type the same room code land in the same match.' }));
+      this.playTabs,
+      this.soloPanel,
+      this.roomPanel,
+      this.pickerWrap,
+      this.setupBox);
+
+    // --- border names card: any name for a group, one name per group
+    this.nameInput = h('input', {
+      id: 'team-name', type: 'text', maxlength: String(TEAM_NAME_MAX), value: this.prefs.myName || '',
+      autocomplete: 'off', autocapitalize: 'words', spellcheck: 'false', placeholder: 'e.g. Siachen Wolves', 'aria-label': 'Your border name'
+    });
+    this.enemyInput = h('input', {
+      id: 'enemy-name', type: 'text', maxlength: String(TEAM_NAME_MAX), value: this.prefs.enemyName || '',
+      autocomplete: 'off', autocapitalize: 'words', spellcheck: 'false', placeholder: 'e.g. Thar Tigers', 'aria-label': 'Enemy border name'
+    });
+    for (const input of [this.nameInput, this.enemyInput]) input.addEventListener('input', () => this.setError(''));
+    this.nameChips = h('div', { class: 'chips', id: 'name-chips' },
+      ...NAME_SUGGESTIONS.map((text) => h('button', {
+        type: 'button', class: 'chip-btn', text, onclick: () => { this.nameInput.value = text; this.setError(''); }
+      })));
+    this.nameHint = h('div', { class: 'hint', id: 'name-hint' });
+    this.enemyHint = h('div', { class: 'hint', id: 'enemy-hint', text: 'You set this because you start the room. Leave it empty to keep the default.' });
+    this.enemyField = h('div', { id: 'enemy-field' },
+      h('label', { class: 'field' }, h('span', { text: 'Enemy border name (optional)' }), this.enemyInput),
+      this.enemyHint);
+    this.borderCard = h('section', { class: 'card', id: 'border-card' },
+      h('h2', { text: 'Border' }),
+      h('label', { class: 'field' }, h('span', { text: 'Your border name (optional)' }), this.nameInput),
+      this.nameChips,
+      this.nameHint,
+      this.enemyField);
+    this.renderMatch();
 
     // --- loadout card
     this.loadoutBody = h('div', { class: 'loadout-body' });
@@ -189,7 +323,7 @@ export class Lobby {
 
     this.root.replaceChildren(header, this.notice, this.error,
       h('div', { class: 'lobby-grid' },
-        h('div', { class: 'col' }, accountCard, matchCard, loadoutCard, this.deployRow),
+        h('div', { class: 'col' }, accountCard, matchCard, this.borderCard, loadoutCard, this.deployRow),
         h('div', { class: 'col' }, boardCard, help, tools)),
       h('footer', { class: 'lobby-foot', text: 'Jai Hind. Play fair.' }));
 
@@ -199,6 +333,232 @@ export class Lobby {
 
   updateModeHint() {
     this.modeHint.textContent = MODES.find((m) => m.id === this.modeSelect.value)?.hint ?? '';
+  }
+
+  // ------------------------------------------------------------------ the match form
+  setPlay(play) {
+    this.play = play === 'solo' ? 'solo' : 'room';
+    this.setError('');
+    this.renderMatch();
+    if (this.play === 'room') this.scheduleLookup(0);
+    else this.stopLookup();
+  }
+
+  /** The room code in the box, or "public" when it is empty. */
+  roomCode() {
+    return this.roomInput.value.trim() || 'public';
+  }
+
+  /** What the game server said about the room in the box (null when it is a new room or nothing is known). */
+  currentInfo() {
+    if (this.play !== 'room') return null;
+    const { status, info, roomId } = this.lookup;
+    return status === 'found' && info && roomId === this.roomCode() ? info : null;
+  }
+
+  /** Puts a room code in the box (a friend's invite link) and looks at that room. */
+  setRoom(code) {
+    this.roomInput.value = code;
+    this.play = 'room';
+    this.onRoomInput();
+  }
+
+  onRoomInput() {
+    this.setError('');
+    this.lookupSeq++;
+    this.lookupAbort?.abort();
+    const code = this.roomCode();
+    this.lookup = { status: ROOM_RE.test(code) ? 'checking' : 'idle', info: null, roomId: code };
+    this.team = 'auto'; // the choice belonged to the room that was there before
+    this.inviteNote.textContent = '';
+    this.renderMatch();
+    this.scheduleLookup(LOOKUP_DEBOUNCE_MS);
+  }
+
+  // ------------------------------------------------------------------ looking at the room
+  /** Begin watching the room in the box. Called once the page is ready, and again whenever the lobby comes back. */
+  start() {
+    this.renderMatch();
+    this.scheduleLookup(0);
+  }
+
+  stopLookup() {
+    this.lookupSeq++;
+    this.lookupAbort?.abort();
+    this.lookupAbort = null;
+    if (this.lookupTimer !== null) this.timers.clear(this.lookupTimer);
+    this.lookupTimer = null;
+  }
+
+  scheduleLookup(delay) {
+    if (this.lookupTimer !== null) this.timers.clear(this.lookupTimer);
+    this.lookupTimer = null;
+    if (this.play !== 'room' || !this.roomLookup) return;
+    this.lookupTimer = this.timers.set(() => { this.lookupTimer = null; this.lookupNow(); }, delay);
+  }
+
+  async lookupNow() {
+    const code = this.roomCode();
+    if (this.play !== 'room' || !this.roomLookup || !ROOM_RE.test(code) || this.root.classList.contains('hidden')) return;
+    this.lookupAbort?.abort();
+    const seq = ++this.lookupSeq;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    this.lookupAbort = controller;
+    let result;
+    try {
+      result = await this.roomLookup(code, controller?.signal);
+    } catch {
+      result = { status: 'unavailable', info: null };
+    }
+    if (seq !== this.lookupSeq) return; // the player has typed something else since
+    this.applyLookup(code, result ?? { status: 'unavailable', info: null });
+    this.scheduleLookup(result?.status === 'busy' ? POLL_BUSY_MS : POLL_MS);
+  }
+
+  applyLookup(code, { status, info }) {
+    const before = this.lookup;
+    const sameRoom = before.roomId === code;
+    // a hiccup while watching a room we already know changes nothing: keep what is on screen
+    if ((status === 'unavailable' || status === 'busy') && sameRoom && before.status === 'found') return;
+    this.lookup = { status, info: info ?? null, roomId: code };
+    this.team = usableTeam(this.team, info);
+    this.renderMatch();
+  }
+
+  // ------------------------------------------------------------------ inviting friends
+  async shareInvite() {
+    const code = this.roomCode();
+    if (!ROOM_RE.test(code)) {
+      this.setError(ROOM_ERROR);
+      return;
+    }
+    this.setError('');
+    const url = inviteLink(this.win?.location, code);
+    const nav = this.win?.navigator;
+    try {
+      if (typeof nav?.share === 'function') {
+        await nav.share({ title: 'Indian Border Ops 3D', text: `Join my match! Room code: ${code}`, url });
+        return;
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') return; // the player closed the share sheet
+    }
+    try {
+      await nav.clipboard.writeText(url);
+      this.inviteNote.textContent = 'Invite link copied. Send it to your friends.';
+    } catch {
+      this.inviteNote.textContent = `Send this link to your friends: ${url}`;
+    }
+  }
+
+  // ------------------------------------------------------------------ drawing the match form
+  /** Brings every part of the match form in line with what is chosen and what the server said. */
+  renderMatch() {
+    if (!this.roomStatus) return; // the form is not built yet
+    const solo = this.play === 'solo';
+    const { status } = this.lookup;
+    const info = solo ? null : this.currentInfo();
+    const mode = info?.mode ?? this.modeSelect.value;
+    const teamMode = mode === 'TDM';
+    if (status !== 'checking') this.creating = solo || status !== 'found';
+
+    // tabs and panels
+    for (const btn of this.playTabs.children) {
+      const on = btn.dataset.play === this.play;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    }
+    this.soloPanel.classList.toggle('hidden', !solo);
+    this.roomPanel.classList.toggle('hidden', solo);
+
+    // the room itself
+    let statusText = solo ? '' : describeRoom(this.roomInfoStatus(), info);
+    if (info && info.mode !== this.modeSelect.value) {
+      statusText += ` (this room plays ${info.mode === 'FFA' ? 'Free For All' : 'Team Deathmatch'})`;
+    }
+    this.roomStatus.textContent = statusText;
+    const showGroups = !solo && !!info && teamMode;
+    this.groupsBox.classList.toggle('hidden', !showGroups);
+    if (showGroups) this.renderGroups(info);
+
+    // choosing a group
+    this.team = usableTeam(this.team, info);
+    this.pickerWrap.classList.toggle('hidden', !teamMode);
+    if (teamMode) {
+      const groups = groupChoices(info, this.size);
+      renderSeg(this.doc, this.pickerSeg, [
+        { value: 'auto', label: 'Auto' },
+        ...groups.map((g) => ({ value: g.id, label: g.full ? `${g.name} (full)` : g.name, disabled: g.full }))
+      ], this.team, (value) => { this.team = value; this.renderMatch(); });
+    }
+
+    // the room's rules: only for whoever sets the room up
+    const showSetup = this.creating;
+    this.setupBox.classList.toggle('hidden', !showSetup);
+    if (showSetup) {
+      this.sizeLabel.textContent = teamMode ? 'Players per group' : 'Players in the match';
+      renderSeg(this.doc, this.sizeSeg,
+        SIZE_CHOICES.map((n) => ({ value: n, label: String(teamMode ? n : n * 2) })),
+        this.size, (value) => { this.size = value; this.renderMatch(); });
+      this.botsRow.classList.toggle('hidden', solo);
+      this.botsInput.checked = solo ? true : this.bots;
+      const botsOn = solo || this.bots;
+      this.diffField.classList.toggle('hidden', !botsOn);
+      renderSeg(this.doc, this.diffSeg,
+        DIFFICULTIES.map((d) => ({ value: d, label: DIFFICULTY_LABELS[d] })),
+        this.difficulty, (value) => { this.difficulty = value; this.renderMatch(); });
+      this.setupHint.textContent = botsOn
+        ? (teamMode
+          ? 'Bots fill every empty place and step aside when a real player joins. Matches with bots are practice and do not count on the leaderboard.'
+          : 'Bots fill the empty places. Matches with bots are practice and do not count on the leaderboard.')
+        : 'No bots: the match is played by real players only, and it counts on the leaderboard.';
+    }
+
+    this.renderBorder(info, mode);
+  }
+
+  /** The status word for the sentence under the room code. */
+  roomInfoStatus() {
+    if (!this.roomLookup) return 'idle';
+    const { status, roomId } = this.lookup;
+    if (roomId !== this.roomCode() && ROOM_RE.test(this.roomCode())) return 'checking';
+    return status;
+  }
+
+  renderGroups(info) {
+    const groups = groupChoices(info);
+    const sig = JSON.stringify(groups.map((g) => [g.id, g.name, g.claimed, g.humans, g.bots, g.size, g.open]));
+    if (this.groupsBox._sig === sig) return;
+    this.groupsBox._sig = sig;
+    this.groupsBox.replaceChildren(...groups.map((g) => el(this.doc, 'div', { class: `group${g.full ? ' full' : ''}`, dataset: { team: g.id } },
+      el(this.doc, 'div', { class: `g-name team-${g.id}`, text: g.name }),
+      el(this.doc, 'div', { class: 'g-count', text: `${g.humans}/${g.size} players` }),
+      el(this.doc, 'div', {
+        class: 'g-sub',
+        text: [g.bots ? `${g.bots} bot${g.bots === 1 ? '' : 's'}` : '', g.full ? 'FULL' : `${g.open} open`].filter(Boolean).join(' · ')
+      }))));
+  }
+
+  /** The border name boxes: which ones can be used, and why when one cannot. */
+  renderBorder(info, mode) {
+    const rules = nameRules({ mode, info, team: this.team });
+    this.borderCard.classList.toggle('hidden', rules.mine === 'none');
+    if (rules.mine === 'none') return;
+    const locked = rules.mine === 'locked';
+    this.nameInput.disabled = locked;
+    this.nameInput.placeholder = locked
+      ? (rules.lockedName ? `Locked: ${rules.lockedName}` : 'Both groups already have names')
+      : 'e.g. Siachen Wolves';
+    this.nameChips.classList.toggle('hidden', locked);
+    // an idea that a group in this room already uses would be refused, so do not offer it
+    const used = groupChoices(info).filter((g) => g.claimed).map((g) => g.name);
+    for (const chip of this.nameChips.children) chip.classList.toggle('hidden', used.some((n) => sameTeamName(n, chip.textContent)));
+    this.nameHint.textContent = locked
+      ? (rules.lockedName ? `${rules.lockedName} already has its name in this room.` : 'Both groups in this room already have their names.')
+      : (this.creating
+        ? 'The name of your group. Any name works, in any language. Each group has one name.'
+        : 'This group has no name yet. The first player to set one keeps it for everybody.');
+    this.enemyField.classList.toggle('hidden', !(rules.enemy === 'free' && this.creating));
   }
 
   // ------------------------------------------------------------------ account card
@@ -338,10 +698,15 @@ export class Lobby {
   show() {
     this.root.classList.remove('hidden');
     this.setBusy(false);
+    this.team = 'auto';
+    this.lookup = { status: 'idle', info: null, roomId: '' };
+    this.renderMatch();
+    this.scheduleLookup(0); // the room may have changed while the player was in a match
   }
 
   hide() {
     this.root.classList.add('hidden');
+    this.stopLookup(); // no need to ask the server about rooms while a match is on
   }
 
   // ------------------------------------------------------------------ deploy
@@ -351,16 +716,22 @@ export class Lobby {
     this.setError('');
     this.setNotice('');
 
-    const room = this.roomInput.value.trim() || 'public';
-    if (!ROOM_RE.test(room)) {
-      this.setError('Room code can only use letters, numbers, dash and underscore (up to 24 characters).');
+    // check the room code and the border names before anything else, and pack the choices for the server
+    const plan = planMatch({
+      play: this.play, room: this.roomInput.value, mode: this.modeSelect.value, info: this.currentInfo(),
+      team: this.team, myName: this.nameInput.value, enemyName: this.enemyInput.value,
+      size: this.size, bots: this.bots, difficulty: this.difficulty
+    });
+    if (!plan.ok) {
+      this.setError(plan.error);
       return;
     }
-    const mode = this.modeSelect.value;
+    const { roomId: room, mode, team, teamName, enemyName, settings } = plan.params;
     try {
       this.onGesture();
     } catch { /* sound or full screen refused: the game still starts */ }
     this.setBusy(true, this.session ? 'DEPLOYING...' : 'SIGNING IN...');
+    let wakeTimer;
 
     try {
       let session = this.session;
@@ -384,17 +755,33 @@ export class Lobby {
         if (!user.guest && this.tab === 'login' && user.loadout) this.setLoadout(user.loadout);
       }
 
-      this.prefs = { ...this.prefs, mode, room, loadout: { ...this.loadout } };
+      this.prefs = {
+        ...this.prefs,
+        mode: this.modeSelect.value,
+        room: this.play === 'room' ? this.roomCode() : this.prefs.room, // a solo match's private code is not worth remembering
+        play: this.play,
+        teamSize: this.size,
+        bots: this.bots,
+        difficulty: this.difficulty,
+        myName: this.nameInput.value.trim(),
+        enemyName: this.enemyInput.value.trim(),
+        loadout: { ...this.loadout }
+      };
       storage.set(PREFS_KEY, this.prefs);
 
       // registered players keep their weapons between visits (a failure here must not stop the game)
       if (!session.guest) this.api.saveLoadout(session.token, this.loadout).catch(() => {});
 
       this.setBusy(true, 'CONNECTING...');
-      await this.onDeploy({ session, mode, roomId: room, loadout: { ...this.loadout } });
+      // a sleeping free server can take about a minute to wake: say so instead of looking frozen
+      wakeTimer = setTimeout(() => this.setBusy(true, 'WAKING SERVER... UP TO 1 MIN'), 6000);
+      await this.onDeploy({
+        session, mode, roomId: room, loadout: { ...this.loadout }, team, teamName, enemyName, settings, play: this.play
+      });
     } catch (err) {
       this.setError(err?.message || 'Something went wrong. Please try again.');
     } finally {
+      clearTimeout(wakeTimer);
       this.setBusy(false);
     }
   }

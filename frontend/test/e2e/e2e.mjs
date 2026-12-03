@@ -89,6 +89,7 @@ async function fingers(page) {
 }
 
 const run = async (name, fn) => {
+  if (process.env.ONLY && !new RegExp(process.env.ONLY, 'i').test(name)) return; // ONLY=solo node e2e.mjs runs one block
   console.log(`\n# ${name}`);
   try {
     await fn();
@@ -755,6 +756,167 @@ try {
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `touch-${w}x${hgt}.png`) });
       await page.context().close();
     }
+  });
+
+  // ---------------------------------------------------------------- groups, border names and bots
+  await run('lobby: solo tab, room preview, border names', async () => {
+    const page = await h.newPage();
+    await h.openLobby(page, { room: 'prev1' });
+    await until(async () => /Nobody is in this room/.test((await text(page, '#room-status')) || ''));
+    check('an empty room is announced', /Nobody is in this room/.test(await text(page, '#room-status')), await text(page, '#room-status'));
+    check('room setup is offered: size, bots, skill', await visible(page, '#setup') && await visible(page, '#size-picker') && await visible(page, '#bots-row') && await visible(page, '#difficulty-picker'));
+    check('both border boxes are offered to the room creator', await visible(page, '#team-name') && await visible(page, '#enemy-name'));
+    check('the group picker starts on Auto', (await page.$$eval('#team-picker .seg-btn.on', (b) => b.map((x) => x.textContent))).join() === 'Auto');
+    check('name ideas are offered', (await page.$$eval('#name-chips .chip-btn', (b) => b.length)) >= 4);
+    await page.click('#name-chips .chip-btn >> nth=0');
+    check('tapping an idea fills the name box', (await page.inputValue('#team-name')) === 'Siachen Wolves', await page.inputValue('#team-name'));
+
+    await page.click('#tab-solo');
+    check('the solo tab hides the room code', !(await visible(page, '#room')) && await visible(page, '#solo-panel'));
+    check('solo keeps the setup but has no bots switch', !(await visible(page, '#bots-row')) && await visible(page, '#difficulty-picker') && await visible(page, '#size-picker'));
+    await page.click('#tab-room');
+    check('the room tab brings the room code back', await visible(page, '#room'));
+
+    await page.fill('#team-name', '!');
+    await page.click('#deploy');
+    check('a one-letter border name is refused', /border name/i.test(await text(page, '#lobby-error')), await text(page, '#lobby-error'));
+    await page.fill('#team-name', 'Same Name');
+    await page.fill('#enemy-name', 'same  name');
+    await page.click('#deploy');
+    check('the same name for both groups is refused', /different names/.test(await text(page, '#lobby-error')), await text(page, '#lobby-error'));
+    await page.fill('#enemy-name', '');
+    await page.selectOption('#mode', 'FFA');
+    check('free for all has no groups and no border names', !(await visible(page, '#team-picker')) && !(await visible(page, '#border-card')));
+    check('free for all counts players, not groups', /Players in the match/.test(await text(page, '#setup')));
+    noErrors(page);
+    await shot(page, 'lobby-room');
+    await page.context().close();
+  });
+
+  await run('solo against bots with border names', async () => {
+    h.manager.botsAllowed = true;
+    try {
+      const page = await h.newPage();
+      await h.openLobby(page);
+      await page.click('#tab-solo');
+      await page.click('#size-picker .seg-btn[data-value="3"]');
+      await page.click('#difficulty-picker .seg-btn[data-value="hard"]');
+      await page.fill('#team-name', 'Siachen Wolves');
+      await page.fill('#enemy-name', 'Thar Tigers');
+      await page.fill('#callsign', 'SoloPlayer');
+      await shot(page, 'lobby-solo');
+      await page.click('#deploy');
+      await page.waitForFunction(() => window.__game?.running === true, null, { timeout: 15000 });
+      const roomId = [...h.manager.rooms.keys()].find((k) => k.startsWith('solo-'));
+      const room = roomId ? h.room(roomId) : null;
+      check('a private solo room was created', !!room && /^solo-[a-z0-9]{6}$/.test(roomId), roomId);
+      check('room rules came from the lobby: 3 per group, hard bots', room?.teamSize === 3 && room?.bots?.difficulty === 'hard', `${room?.teamSize} ${room?.bots?.difficulty}`);
+      check('one person and five bots', room?.presentCount() === 1 && room?.botCount() === 5, `${room?.presentCount()} ${room?.botCount()}`);
+      check('both borders got the names typed in the lobby', room?.teams.bharat.name === 'Siachen Wolves' && room?.teams.opfor.name === 'Thar Tigers', JSON.stringify(room?.teams));
+      check('the bots are split over both groups: 3 v 3', ['bharat', 'opfor'].every((t) => room.teamCounts()[t].humans + room.teamCounts()[t].bots === 3), JSON.stringify(room?.teamCounts()));
+      check('the client sees all six soldiers', await until(async () => (await gameInfo(page))?.players === 6), String((await gameInfo(page))?.players));
+
+      const labels = await page.$$eval('.score-label', (n) => n.map((x) => x.textContent));
+      check('the score bar shows the border names', labels.join('|') === 'Siachen Wolves|Thar Tigers', labels.join('|'));
+      const sb = await page.evaluate(() => {
+        const g = window.__game;
+        g.hud.renderScoreboard(g.state);
+        const box = document.querySelector('#scoreboard');
+        return {
+          teams: [...box.querySelectorAll('.sb-team-name')].map((n) => n.textContent),
+          bots: box.querySelectorAll('.bot-tag').length,
+          rows: box.querySelectorAll('.sb-row:not(.sb-head)').length
+        };
+      });
+      check('the scoreboard lists my group first, then the enemy', sb.teams.join('|') === 'Siachen Wolves|Thar Tigers', sb.teams.join('|'));
+      check('bots carry a BOT tag in the scoreboard', sb.bots === 5 && sb.rows === 6, JSON.stringify(sb));
+
+      // they really play: they walk about and they shoot at each other
+      const bots = [...room.players.values()].filter((p) => p.bot);
+      const start = bots.map((b) => ({ x: b.x, z: b.z }));
+      const moved = () => bots.filter((b, i) => Math.hypot(b.x - start[i].x, b.z - start[i].z) > 3).length;
+      check('the bots move around the map on their own', await until(async () => moved() >= 4, { timeout: 30000 }), `${moved()} of ${bots.length}`);
+      const shots = () => bots.reduce((n, b) => n + (b.brain?.stats.shots ?? 0), 0);
+      check('the bots shoot when they meet an enemy', await until(async () => shots() > 0, { timeout: 40000 }), `${shots()} shots`);
+      check('no bot broke down', room.bots.errorCount === 0, String(room.bots.errorCount));
+      noErrors(page);
+      await page.context().close();
+    } finally {
+      h.manager.botsAllowed = false;
+    }
+  });
+
+  await run('joining a room: pick any group, one name per group', async () => {
+    // a room set up by somebody else: two groups of 2, no bots, the first group is named
+    const creator = h.bot({ name: 'Creator', roomId: 'grp1' });
+    creator.join({ team: 'bharat', teamName: 'Ladakh Lions', settings: { teamSize: 2, bots: false, difficulty: 'normal' } });
+    const page = await h.newPage();
+    await h.openLobby(page, { room: 'grp1' });
+    await until(async () => await visible(page, '#groups'));
+    const cards = await page.$$eval('#groups .group', (n) => n.map((x) => x.innerText.replace(/\s+/g, ' ').trim()));
+    check('both groups are shown with their border names', /Ladakh Lions/i.test(cards[0] ?? '') && /OPFOR/i.test(cards[1] ?? ''), JSON.stringify(cards));
+    check('and how many players each has', /1\/2 players/.test(cards[0] ?? '') && /0\/2 players/.test(cards[1] ?? ''), JSON.stringify(cards));
+    check('the room creator\'s setup is not shown to a visitor', !(await visible(page, '#setup')) && !(await visible(page, '#enemy-field')));
+    check('picker offers Auto and both groups', (await page.$$eval('#team-picker .seg-btn', (b) => b.map((x) => x.textContent))).join('|') === 'Auto|Ladakh Lions|OPFOR');
+
+    await page.click('#team-picker .seg-btn[data-value="bharat"]');
+    check('a group that has its name locks the name box', (await page.$eval('#team-name', (n) => n.disabled)) === true && /Locked: Ladakh Lions/.test((await page.getAttribute('#team-name', 'placeholder')) || ''));
+    await page.click('#team-picker .seg-btn[data-value="opfor"]');
+    check('a group without a name lets me name it', (await page.$eval('#team-name', (n) => n.disabled)) === false);
+    await page.fill('#team-name', 'ladakh  lions');
+    await page.fill('#callsign', 'Visitor');
+    await page.click('#deploy');
+    check('a name the other group already has is refused', /already used by the other group/.test(await text(page, '#lobby-error')), await text(page, '#lobby-error'));
+
+    await page.fill('#team-name', 'Red Falcons');
+    await page.click('#deploy');
+    await page.waitForFunction(() => window.__game?.running === true, null, { timeout: 15000 });
+    const room = h.room('grp1');
+    const visitor = serverPlayer(room, 'Visitor');
+    check('I joined the group I picked', visitor?.team === 'opfor', visitor?.team);
+    check('my group got the name I typed', room.teams.opfor.name === 'Red Falcons' && room.teams.opfor.claimed === true, JSON.stringify(room.teams));
+    const labels = await page.$$eval('.score-label', (n) => n.map((x) => x.textContent));
+    check('the score bar shows both names', labels.join('|') === 'Ladakh Lions|Red Falcons', labels.join('|'));
+    check('the creator is told the other group got a name', creator.all('teams_updated').some((e) => e.teams.opfor.name === 'Red Falcons'));
+    noErrors(page);
+    await page.context().close();
+    creator.leave();
+  });
+
+  await run('a full group cannot be picked, the other one can', async () => {
+    const a = h.bot({ name: 'SeatA', roomId: 'grp2' });
+    a.join({ team: 'bharat', settings: { teamSize: 2, bots: false, difficulty: 'normal' } });
+    const b = h.bot({ name: 'SeatB', roomId: 'grp2' });
+    b.join({ team: 'bharat' });
+    const page = await h.newPage();
+    await h.openLobby(page, { room: 'grp2' });
+    await until(async () => await visible(page, '#groups'));
+    const disabled = await page.$$eval('#team-picker .seg-btn', (btns) => btns.map((x) => `${x.dataset.value}:${x.disabled}`));
+    check('the full group is switched off in the picker', disabled.join('|') === 'auto:false|bharat:true|opfor:false', disabled.join('|'));
+    check('and the group card says FULL', /FULL/.test(await text(page, '#groups .group[data-team="bharat"]')));
+    await page.fill('#callsign', 'Latecomer2');
+    await page.click('#deploy'); // Auto
+    await page.waitForFunction(() => window.__game?.running === true, null, { timeout: 15000 });
+    check('Auto put me in the open group', serverPlayer(h.room('grp2'), 'Latecomer2')?.team === 'opfor');
+    noErrors(page);
+    await page.context().close();
+    a.leave();
+    b.leave();
+  });
+
+  await run('an invite link opens the room it names', async () => {
+    const page = await h.newPage();
+    await h.openLobby(page, { room: 'friends42' });
+    await page.evaluate(() => {
+      window.__shared = null;
+      Object.defineProperty(navigator, 'share', { configurable: true, value: async (data) => { window.__shared = data; } });
+    });
+    await page.click('#btn-invite');
+    await until(async () => await page.evaluate(() => !!window.__shared));
+    const shared = await page.evaluate(() => window.__shared);
+    check('the invite link carries the room code', /\?room=friends42$/.test(shared?.url ?? ''), JSON.stringify(shared));
+    noErrors(page);
+    await page.context().close();
   });
 } finally {
   await h.close();

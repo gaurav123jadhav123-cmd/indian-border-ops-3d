@@ -2,8 +2,10 @@
 // runs its payload through one of these first, and gets null back when it is garbage.
 import { STANCES } from '../shared/world.js';
 import { HEALING_ITEMS, sanitizeLoadout, LOADOUT_SLOTS } from '../shared/arsenal.js';
+import { cleanTeamName, sanitizeRoomSettings } from '../shared/teams.js';
 
 export const MODES = Object.freeze(['TDM', 'FFA']);
+export const TEAM_CHOICES = Object.freeze(['auto', 'bharat', 'opfor']);
 export const ROOM_ID_RE = /^[A-Za-z0-9_-]{1,24}$/;
 export const RESUME_KEY_RE = /^[a-f0-9]{16,64}$/;
 export const HEAL_KEYS = Object.freeze(Object.keys(HEALING_ITEMS));
@@ -41,7 +43,12 @@ export function sanitizeJoin(raw) {
     roomId,
     mode: oneOf(raw.mode, MODES, 'TDM'),
     loadout: sanitizeLoadout(raw.loadout),
-    resumeKey: typeof raw.resumeKey === 'string' && RESUME_KEY_RE.test(raw.resumeKey) ? raw.resumeKey : null
+    resumeKey: typeof raw.resumeKey === 'string' && RESUME_KEY_RE.test(raw.resumeKey) ? raw.resumeKey : null,
+    // which team the player wants, the name they would give it, and (for the room's creator) the room rules
+    team: oneOf(raw.team, TEAM_CHOICES, 'auto'),
+    teamName: cleanTeamName(raw.teamName) || null,
+    enemyName: cleanTeamName(raw.enemyName) || null,
+    settings: sanitizeRoomSettings(raw.settings)
   };
 }
 

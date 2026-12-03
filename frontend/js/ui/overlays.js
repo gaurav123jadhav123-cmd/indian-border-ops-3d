@@ -1,6 +1,7 @@
 // Full-screen panels that sit on top of the game: pause menu, settings, match result and error.
 // One panel is open at a time. Everything is built with textContent (never innerHTML).
 import { el, fmtClock } from '../util.js';
+import { DEFAULT_TEAM_NAMES } from '../shared/teams.js';
 import { QUALITY_CHOICES } from '../settings.js';
 
 const QUALITY_LABELS = { auto: 'Auto (recommended)', low: 'Low (fastest)', medium: 'Medium', high: 'High (best looking)' };
@@ -11,19 +12,24 @@ const REASON_TEXT = {
   shutdown: 'The server is restarting'
 };
 
-/** Works out the headline of the result screen from the server's `match_ended` payload. */
-export function describeResult(payload, { myId, team }) {
+/**
+ * Works out the headline of the result screen from the server's `match_ended` payload.
+ * names: the two border names as this player saw them (the server's own list in the payload wins).
+ */
+export function describeResult(payload, { myId, team, names = null }) {
   const players = Array.isArray(payload.players) ? payload.players : [];
   const me = players.find((p) => p.id === myId);
   const myTeam = me?.team ?? team;
   const reason = REASON_TEXT[payload.reason] ?? 'Match finished';
 
   if (payload.mode === 'TDM') {
+    const name = (t) => String(payload.teams?.[t]?.name ?? names?.[t] ?? DEFAULT_TEAM_NAMES[t]).toUpperCase();
     const s = payload.scores ?? { bharat: 0, opfor: 0 };
-    const line = `BHARAT ${s.bharat}  —  ${s.opfor} OPFOR`;
-    if (payload.draw || !payload.winnerTeam) return { title: 'DRAW', tone: 'draw', line, reason };
+    const line = `${name('bharat')} ${s.bharat}  —  ${s.opfor} ${name('opfor')}`;
+    const sides = { bharat: { name: name('bharat'), score: s.bharat }, opfor: { name: name('opfor'), score: s.opfor } };
+    if (payload.draw || !payload.winnerTeam) return { title: 'DRAW', tone: 'draw', line, sides, winnerName: null, reason };
     const won = payload.winnerTeam === myTeam;
-    return { title: won ? 'VICTORY' : 'DEFEAT', tone: won ? 'win' : 'loss', line, reason };
+    return { title: won ? 'VICTORY' : 'DEFEAT', tone: won ? 'win' : 'loss', line, sides, winnerName: name(payload.winnerTeam), reason };
   }
 
   if (payload.draw || !payload.winnerId) return { title: 'DRAW', tone: 'draw', line: 'Nobody came out on top.', reason };
@@ -149,8 +155,16 @@ export class Overlays {
     const teamMode = payload.mode === 'TDM';
     const rows = players.slice(0, 12).map((p, i) => h('div', { class: `sb-row${p.id === ctx.myId ? ' me' : ''}${p.present === false ? ' dead' : ''}` },
       h('span', { class: 'sb-rank', text: String(i + 1) }),
-      h('span', { class: `sb-name${teamMode ? ` team-${p.team === 'bharat' ? 'bharat' : 'opfor'}` : ''}`, text: p.callsign }),
+      h('span', { class: `sb-name${teamMode ? ` team-${p.team === 'bharat' ? 'bharat' : 'opfor'}` : ''}` }, p.callsign, p.bot ? h('i', { class: 'bot-tag', text: 'BOT' }) : null),
       h('span', { text: p.kills }), h('span', { text: p.deaths }), h('span', { text: p.headshots ?? 0 })));
+    // a match that had bots in it is practice: it is not reported to the leaderboard
+    const practice = payload.ranked === false || (payload.ranked === undefined && ctx.hasBots === true);
+    const scoreLine = res.sides
+      ? h('div', { class: 'result-line result-sides', id: 'result-line' },
+        h('span', { class: 'team-bharat', text: `${res.sides.bharat.name} ${res.sides.bharat.score}` }),
+        h('span', { class: 'result-dash', text: '—' }),
+        h('span', { class: 'team-opfor', text: `${res.sides.opfor.score} ${res.sides.opfor.name}` }))
+      : h('div', { class: 'result-line', id: 'result-line', text: res.line });
 
     const again = this.button('PLAY AGAIN', async () => {
       again.disabled = true;
@@ -163,8 +177,10 @@ export class Overlays {
     }, { primary: true, id: 'result-again' });
     const panel = h('div', { class: `panel wide result ${res.tone}`, role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Match result' },
       h('div', { class: 'result-title', id: 'result-title', text: res.title }),
-      h('div', { class: 'result-line', text: res.line }),
+      res.winnerName ? h('div', { class: 'result-winner', id: 'result-winner', text: `${res.winnerName} WIN` }) : null,
+      scoreLine,
       h('div', { class: 'hint', text: `${res.reason}${payload.durationSec ? ` · ${fmtClock(payload.durationSec)}` : ''}` }),
+      practice ? h('div', { class: 'hint practice', id: 'result-practice', text: 'Practice match: bots played, so it is not counted on the leaderboard.' }) : null,
       h('div', { class: 'sb-table' },
         h('div', { class: 'sb-row sb-head' }, h('span', { class: 'sb-rank', text: '#' }), h('span', { class: 'sb-name', text: 'PLAYER' }), h('span', { text: 'K' }), h('span', { text: 'D' }), h('span', { text: 'HS' })),
         ...rows),

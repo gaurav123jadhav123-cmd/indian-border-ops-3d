@@ -48,6 +48,27 @@ export function makeRoom({ mode = 'TDM', rules = RULES, rng = () => 0, capacity,
   return { room, clock };
 }
 
+/**
+ * A room made the way the game server makes it for a creator's settings: two groups with their own
+ * size and, unless `botsAllowed` is false, bots for every empty place.
+ */
+export function makeBotRoom({
+  mode = 'TDM', settings = { teamSize: 5, bots: true, difficulty: 'normal' }, botsAllowed = true,
+  botBudget = null, seed = 7, capacity, onEnd, rules = RULES
+} = {}) {
+  const clock = fakeClock();
+  const room = new MatchRoom({ roomId: 'bots', mode, rules, rng: seeded(seed), clock, capacity, onEnd, settings, botsAllowed, botBudget });
+  return { room, clock };
+}
+
+/** Like join() but hands back the answer instead of asserting it, so refusals can be tested too. */
+export function tryJoin(room, name, { loadout, guest = false, resumeKey, id, team, teamName, enemyName } = {}) {
+  const conn = fakeConn(name);
+  const identity = { id: id ?? `id_${name}`, name, userId: guest ? null : (id ?? `id_${name}`), guest };
+  const res = room.join(conn, identity, { loadout, resumeKey, team, teamName, enemyName }, room.clock());
+  return { res, p: res.player, conn };
+}
+
 export function join(room, name, { loadout, guest = false, resumeKey, id } = {}) {
   const conn = fakeConn(name);
   const identity = { id: id ?? `id_${name}`, name, userId: guest ? null : (id ?? `id_${name}`), guest };

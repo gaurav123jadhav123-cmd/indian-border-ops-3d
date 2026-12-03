@@ -9,6 +9,9 @@ phone or PC browser (touch controls on phones, mouse and keyboard on PCs).
 - **Air drops**: supply crates fall from the sky on a timer and carry the best weapons and armour.
 - **Movement and healing**: sprint, crouch, prone, lean, bandages, first aid kits, medkits and energy drinks.
 - **Accounts or guests**: play instantly as a guest, or register a callsign to keep your loadout and appear on the leaderboard.
+- **Bot players**: play alone against bots, or let bots fill the empty places in a room with friends. They see, hear, react, miss and take cover like people do, and no two of them play the same way.
+- **Your own border name**: every group names its territory anything it likes ("Siachen Wolves", "Thar Tigers"...), not only a country. One name per group.
+- **Rooms with two groups**: whoever opens a room decides how big the groups are (1 to 5 players each). The friends who join pick either group freely.
 
 ---
 
@@ -59,8 +62,10 @@ You do not need a laptop. The phone runs the game server and the browser at the 
 6. Open **Chrome** on the same phone and go to **http://localhost:4000**. Turn the phone sideways, pick a callsign and press **DEPLOY**.
 
 **Friends on the same Wi-Fi or hotspot:** `npm start` prints an address such as `http://192.168.1.23:4000`.
-They open it in their browser and type the same room code as you. If it prints no address, look up your
-phone's Wi-Fi address in the Wi-Fi settings and use `http://<that address>:4000`.
+They open it in their browser and type the same room code as you (or tap **Invite friends** in the lobby and send them the link).
+If it prints no address, look up your phone's Wi-Fi address in the Wi-Fi settings and use `http://<that address>:4000`.
+
+**Just you:** open the lobby, choose the **Solo vs bots** tab and press **DEPLOY**. Bots fill your group and the enemy group.
 
 **Keep it running:** keep Termux open (do not swipe it away) and leave `termux-wake-lock` on, or Android may stop the servers.
 Stop the game with **Ctrl+C** (volume-down + C on the Termux keyboard row).
@@ -118,8 +123,13 @@ Open http://localhost:4000 in two tabs to try a match against yourself. You need
 
 ## How a match works
 
-- **Modes**: Team Deathmatch (Bharat against OPFOR, first to 25 kills) and Free For All (first to 15 kills). A match lasts 8 minutes; the higher score wins and a tie is a draw.
-- **Rooms**: everybody who types the same room code lands in the same match. Up to 12 players per room.
+- **Modes**: Team Deathmatch (two groups, first to 25 kills) and Free For All (first to 15 kills). A match lasts 8 minutes; the higher score wins and a tie is a draw.
+- **Solo against bots**: the lobby's **Solo vs bots** tab starts a private match. Bots fill both groups, so you have teammates and enemies.
+- **Rooms**: everybody who types the same room code lands in the same match. The player who opens the room is the **room creator**. In **Match setup** the creator chooses the **players per group** (1 to 5, so a room holds up to 10 players), whether **empty places are filled with bots**, and the **bot skill** (easy, normal or hard). Everybody who joins later plays with those settings.
+- **Two groups, free choice**: in Team Deathmatch every player picks **Bharat** or **OPFOR** (or **Auto**, the group with fewer players). Nobody is assigned a side. If a creator invites 7 friends, all 8 spread over the two groups however they like. When a group has all its places taken by players, the lobby says so and the player picks the other group.
+- **Border names**: each group can have its own name, any text from 2 to 20 characters in any language ("Siachen Wolves", "सियाचिन भेड़िये"). The first player to name a group sets its name for the whole match: **one name per group**, and later players on that side keep it. The two groups cannot share a name. The room creator may also name the enemy group. The names show in the score bar, the scoreboard and the result screen. A group nobody named is called BHARAT or OPFOR.
+- **Bots**: bots fill the empty places so both groups have their full size. When a real player joins, a bot steps aside. When a player leaves, a bot takes the place again a few seconds later. Bots never keep a room open on their own.
+- **Practice matches**: a match in which bots played is practice and is **not** sent to the leaderboard. Matches with real players only still count.
 - **Respawn**: 4.5 seconds after you die, with 3 seconds of spawn protection.
 - **Air drops**: the first one falls after 20 seconds, then one about every 45 seconds, up to 3 on the map.
 - **Missile strike**: aim where it should land (22 to 120 metres away). Cooldown 45 seconds.
@@ -165,7 +175,9 @@ The backend and the game server both refuse to start in production without `SHAR
 | `TRUST_PROXY` | backend | off | Set to `1` behind a host's proxy so rate limits see real addresses |
 | `SERVE_FRONTEND` | backend | on | `0` = do not serve the game page |
 | `TOKEN_TTL_DAYS` | backend | 7 | How long a registered login stays valid (guests: 12 hours) |
-| `MAX_ROOMS`, `ROOM_CAPACITY` | server | 20, 12 | Size limits |
+| `MAX_ROOMS`, `ROOM_CAPACITY` | server | 20, 12 | Size limits. A room never holds more than twice its group size (10 at most). |
+| `BOTS` | server | on | `off` switches bot players off in every room |
+| `MAX_BOTS` | server | 40 | Most bots running at the same time across all rooms. It keeps a small host (for example Render's free plan) from being overloaded. |
 | `BACKEND_PORT`, `GAME_PORT` | `npm start` | 4000, 5000 | Ports used by `npm start` |
 
 Each of `backend/` and `server/` has a `.env.example` with these settings explained.
@@ -183,11 +195,11 @@ npm run test:browser   the same plus the browser tests (needs Playwright and Chr
 
 | Suite | What it covers |
 |---|---|
-| `server/test` | Combat, damage, grenades, rockets, missiles, drones, air drops, healing, anti-cheat, rate limits, message validation, rooms |
+| `server/test` | Combat, damage, grenades, rockets, missiles, drones, air drops, healing, anti-cheat, rate limits, message validation, rooms. Also the two groups (free choice, full groups, balancing), border names (one per group, no duplicates), bot filling and practice matches, and the bots themselves (sight through walls and smoke, walking around buildings, personalities, skill levels, whole 5 against 5 matches that must follow every rule). |
 | `backend/test` | Sign-up and login, guests, tokens, loadouts, leaderboard, match reports, the database file |
-| `frontend/test/unit` | Settings, REST client, connection and reconnect logic, movement, input, smoothing, game state, graphics quality, small helpers (damage arrows, hit test, result text) and source guards (imports resolve, no unsafe HTML, the 3D engine kept out of game logic) |
+| `frontend/test/unit` | Settings, REST client, connection and reconnect logic, movement, input, smoothing, game state, graphics quality, small helpers (damage arrows, hit test, result text), the lobby's match form (room codes, groups, which border names may be typed, the request sent to the server) and source guards (imports resolve, no unsafe HTML, the 3D engine kept out of game logic) |
 | `test/integration` | The real browser-side client code against the real backend and game server in one process: sign-in, join, walking without corrections, a cheat being pulled back, a fight, the leaderboard, play again, reconnect, a second device |
-| `frontend/test/e2e` | A real Chromium page playing a whole match: lobby, accounts, keyboard and touch play, death and respawn, menus, drones, healing, reconnect, button layout on three phone sizes |
+| `frontend/test/e2e` | A real Chromium page playing a whole match: lobby, accounts, keyboard and touch play, death and respawn, menus, drones, healing, reconnect, button layout on three phone sizes. Also the Solo vs bots tab, joining a room whose group already has a name, a full group, the invite link, and bots walking and shooting. |
 
 **What these tests could not cover.** They were written and run on a machine without internet, so the
 real packages (Express, Socket.IO, Three.js) were not installed there:
@@ -207,6 +219,19 @@ real packages (Express, Socket.IO, Three.js) were not installed there:
 - **The REST API is a table** (`backend/src/routes`), run by a dispatcher that does not depend on Express, so it is tested directly. `app.js` is the only file that connects it to Express.
 - **Frontend layout**: `js/game` (input, movement, smoothing, state, the `Game` class that ties it together), `js/render` (everything that touches Three.js; the rest of the code never imports it), `js/ui` (lobby, HUD, touch controls, menus), `js/net` (REST and Socket.IO clients).
 - **Client messages**: `join_match`, `player_move`, `switch_weapon`, `reload`, `shoot`, `throw_grenade`, `call_missile`, `deploy_drone`, `control_drone`, `drone_action`, `use_heal`, `cancel_heal`, `loot_airdrop`, `leave_match`.
+- **Groups and names in the protocol**: `join_match` may carry `team` (`auto`, `bharat` or `opfor`), `teamName`, `enemyName` (only the room creator's counts) and `settings` (`teamSize` 1 to 5, `bots`, `difficulty`; only the room creator's counts). `match_joined` answers with `teams` (name and whether it was claimed), `settings`, `creator` and `teamNotice` (why a requested name was not used). The server sends `teams_updated` when a group gets its name. The rules live in `shared/teams.js`, which the lobby uses too, so the form and the server cannot disagree.
+- **Looking at a room before joining**: the game server answers `GET /room/<code>` with the room's mode, size, both groups (name, players, bots, free places) and the minutes left, and nothing private. The lobby uses it to show the groups and which name boxes may still be used. It is rate limited per address.
+
+### Bots
+
+Bots live in `server/src/bots`. They are ordinary players as far as the rules go: a bot is a player object with no socket, and it acts only by calling the same handlers a real player's messages call (move, shoot, throw, heal). So the movement budget, weapon rules, damage and cooldowns apply to them exactly as to people, and nothing a human could not know is given to them.
+
+- **What a bot knows**: the enemies inside its field of view that it has a line of sight to (buildings, hills and smoke block it; crouching and prone soldiers are harder to spot), gunfire and explosions it hears, the direction damage came from, and its team's radio callouts. It remembers an enemy for a few seconds after losing sight of it.
+- **How it acts**: it reacts after a delay, turns the crosshair at a limited speed, tracks a moving target with some lag, aims with a small random wobble (never perfect), fires in bursts, strafes, crouches, takes cover and heals when hurt, retreats when low, throws grenades and smoke, calls missile strikes, and runs from grenades and strikes. It walks around buildings with A* on a coarse grid.
+- **Why they do not repeat themselves**: every bot has its own personality (rusher, anchor, flanker, support, sniper or all-round), its own reaction time, aim and nerve, a weapon that suits it, and picks goals at random from what suits that personality (advance, hunt, flank, hold, loot, support, patrol). Two matches never play out the same way.
+- **Skill**: easy, normal and hard change reaction time, turning speed, aim steadiness, memory and grenade use. In test duels a hard bot beats someone standing still in about 4 seconds on average, a normal bot in about 6 and an easy bot in about 9.
+- **Cost**: a full room with nine bots uses about 0.14 ms per server tick on an ordinary computer (a tick lasts 33 ms), and `MAX_BOTS` caps the total across all rooms. A bot that throws an error is switched off after three errors, so one bad bot cannot stop a match.
+- **Switching off**: `BOTS=off` removes bots from every room. A room creator can also untick **Fill empty places with bots**.
 - **Balancing** lives in one file, `server/src/rules.js`; weapons are in `shared/arsenal.js` (run `npm run sync` after editing anything in `shared/`).
 
 ### Playing without internet
@@ -216,6 +241,8 @@ The page loads two libraries from a CDN: three.js 0.160.0 (`frontend/index.html`
 ### Limits to know about
 
 - No lag compensation: shots are judged where the server sees players now, so a player with a very slow connection is at a disadvantage.
+- Bots are scripted players with random personalities, not a trained AI. They make good company and practice. Matches with bots never reach the leaderboard.
+- The group size and bot settings come from whoever opens the room. They cannot be changed after that; to change them, use a new room code.
 - Matches live in memory. Restarting the game server ends all running matches.
 - Accounts are kept in one JSON file (`db.json`). That is fine for friends and small communities, not for thousands of players.
 - Chat, voice and anti-cheat beyond movement, rate and message checks are not included.
@@ -231,3 +258,9 @@ The page loads two libraries from a CDN: three.js 0.160.0 (`frontend/index.html`
 | Slow or choppy | Menu (☰) > Settings > Graphics > Low (it applies from the next match). The game also lowers its resolution by itself when your device struggles. Close other apps. |
 | Login works but a match never starts | `SHARED_SECRET` differs between the backend and the game server. |
 | Friends cannot connect | Same Wi-Fi or hotspot, use the address with `:4000`, and make sure ports 4000 and 5000 are not blocked. |
+| "NAME is full (5/5). Pick the other group." | That group's places are all taken by players. Pick the other group, or **Auto**. |
+| "This match is full. Try another room." | Both groups are full. Use another room code. |
+| "That name is already used by the other group." | The two groups cannot share a name. Choose a different border name. |
+| "NAME already has its name." | Somebody on your side already named it. You play under that name; nothing to fix. |
+| My match against bots is not on the leaderboard | Matches with bots are practice and do not count. Play a room with real players only, and untick **Fill empty places with bots**. |
+| No bots appear | The room creator unticked the bots box, the server runs with `BOTS=off`, or `MAX_BOTS` is used up by other rooms. |

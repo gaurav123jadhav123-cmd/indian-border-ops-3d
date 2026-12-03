@@ -8,6 +8,7 @@ export const metaRoutes = [
       body: {
         status: 'ok',
         service: 'indian-border-ops-backend',
+        secretCheck: services.sessions.fingerprint, // must equal the game server's secretCheck
         timestamp: new Date(services.now()).toISOString(),
         ...services.store.counts()
       }

@@ -26,6 +26,7 @@ const { createDispatcher } = await import(path.join(ROOT, 'backend/src/dispatch.
 const { routes } = await import(path.join(ROOT, 'backend/src/routes/index.js'));
 const { RoomManager } = await import(path.join(ROOT, 'server/src/rooms/RoomManager.js'));
 const { attachSocket } = await import(path.join(ROOT, 'server/src/net/handlers.js'));
+const { createHttpHandler } = await import(path.join(ROOT, 'server/src/net/httpApi.js'));
 
 export const SECRET = 'e2e-secret';
 const MIME = {
@@ -60,6 +61,8 @@ export async function startHarness() {
   // ---- game server (rooms + socket handlers)
   const manager = new RoomManager({ log: silent });
   manager.start();
+  // the game server's small HTTP side (GET /room/<id>), reached through the same code the real server runs
+  const httpHandler = createHttpHandler({ manager, limit: { max: 1e9, windowMs: 60000 } });
 
   // ---- static file server for the frontend
   const server = http.createServer((req, res) => {
@@ -103,6 +106,18 @@ export async function startHarness() {
 
       await context.route('https://unpkg.com/three@0.160.0/**', (r) => r.fulfill({ contentType: 'text/javascript', headers: cors, body: stubThree }));
       await context.route('https://cdn.socket.io/**', (r) => r.fulfill({ contentType: 'text/javascript', headers: cors, body: stubIo }));
+      await context.route(/\/room\/[^/?#]+(\?.*)?$/, async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        const out = await new Promise((resolve) => {
+          const res = {
+            writeHead(status, headers) { this.status = status; this.headers = headers; },
+            end(body) { resolve({ status: this.status, headers: this.headers, body }); }
+          };
+          httpHandler({ method: request.method(), url: url.pathname + url.search, headers: {}, socket: { remoteAddress: '10.0.0.1' } }, res);
+        });
+        await route.fulfill({ status: out.status, headers: out.headers, body: out.body ?? '' });
+      });
       await context.route('**/api/**', async (route) => {
         const req = route.request();
         const url = new URL(req.url());
@@ -190,7 +205,7 @@ export async function startHarness() {
       const api = {
         events,
         conn,
-        join() { conn.fire('join_match', { token, roomId, mode, loadout: loadout ?? undefined }); return api.last('match_joined'); },
+        join(extra = {}) { conn.fire('join_match', { token, roomId, mode, loadout: loadout ?? undefined, ...extra }); return api.last('match_joined'); },
         last: (ev) => [...events].reverse().find((e) => e.ev === ev)?.payload,
         all: (ev) => events.filter((e) => e.ev === ev).map((e) => e.payload),
         send: (ev, payload) => conn.fire(ev, payload),

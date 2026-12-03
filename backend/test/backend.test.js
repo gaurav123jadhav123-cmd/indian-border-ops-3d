@@ -269,6 +269,7 @@ describe('API: meta', () => {
     const health = await call('GET', '/api/health');
     assert.equal(health.status, 200);
     assert.equal(health.body.status, 'ok');
+    assert.match(health.body.secretCheck, /^[0-9a-f]{8}$/); // lets you compare with the game server's health page
 
     const arsenal = await call('GET', '/api/arsenal');
     assert.equal(arsenal.status, 200);

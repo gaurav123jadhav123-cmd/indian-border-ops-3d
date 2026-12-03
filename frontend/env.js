@@ -4,6 +4,6 @@
 // For a hosted game put the public URLs here, for example:
 //   window.__BORDER_OPS_ENV__ = {
 //     API_URL: 'https://border-ops-api.example.com',
-//     GAME_SERVER_URL: 'https://border-ops-play.example.com'
+//     GAME_SERVER_URL: 'https://indian-border-ops-3d-1.onrender.com'
 //   };
-window.__BORDER_OPS_ENV__ = { API_URL: '', GAME_SERVER_URL: '' };
+window.__BORDER_OPS_ENV__ = { API_URL: '', GAME_SERVER_URL: 'https://indian-border-ops-3d-1.onrender.com' };

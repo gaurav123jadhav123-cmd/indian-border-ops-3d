@@ -127,12 +127,18 @@ export class Game {
 
   // ================================================================== lifecycle
   /** Connects, joins and starts the loop. Rejects (after cleaning up) if anything fails. */
-  async start({ session, mode, roomId, loadout }) {
+  async start({ session, mode, roomId, loadout, team, teamName, enemyName, settings }) {
     try {
       await this.setup();
       this.wire();
       await this.client.connect();
-      await this.client.join({ token: session.token, roomId, mode, loadout });
+      const join = { token: session.token, roomId, mode, loadout };
+      // which group, the border names and the room's rules (only the player who creates a room decides those)
+      if (team && team !== 'auto') join.team = team;
+      if (teamName) join.teamName = teamName;
+      if (enemyName) join.enemyName = enemyName;
+      if (settings) join.settings = settings;
+      await this.client.join(join);
       this.running = true;
       this.lastFrameAt = this.clock.now();
       this.rafId = this.clock.raf(this.tick);
@@ -221,6 +227,7 @@ export class Game {
 
     // --- match
     on('match_joined', inMatch((p) => this.onJoined(p)));
+    on('teams_updated', inMatch((p) => this.onTeamsUpdated(p)));
     on('state_snapshot', inMatch((snap) => this.state.applySnapshot(snap, this.clock.now())));
     on('match_ended', inMatch((p) => this.onMatchEnded(p)));
     on('notice', inMatch((p) => this.hud?.notify(String(p.text ?? ''), 'warn')));
@@ -360,9 +367,23 @@ export class Game {
     this.input.setMode('body');
     this.input.setEnabled(!this.paused);
     this.touch?.setMode(this.state.me?.alive === false ? 'dead' : 'body');
-    if (p.resumed) this.hud.notify('Reconnected.', 'good');
-    else this.hud.notify(p.mode === 'TDM' ? `You are on team ${p.team === 'bharat' ? 'BHARAT' : 'OPFOR'}` : 'Free for all. Good luck!', 'info');
+    if (p.resumed) {
+      this.hud.notify('Reconnected.', 'good');
+    } else {
+      this.hud.notify(p.mode === 'TDM' ? `You are on team ${this.state.teamName(p.team).toUpperCase()}` : 'Free for all. Good luck!', 'info');
+      // a word from the server about the border name (for example: that name is taken), once the welcome has been read
+      if (typeof p.teamNotice === 'string' && p.teamNotice) this.hud.later('team-notice', 3400, () => this.hud.notify(p.teamNotice, 'warn'));
+      else if (this.state.hasBots()) this.hud.later('bots-note', 3400, () => this.hud.notify('Practice match with bots. It does not count on the leaderboard.', 'info'));
+    }
     this.input.requestLock();
+  }
+
+  /** A group got its border name (somebody set it, or the room's creator named the enemy side). */
+  onTeamsUpdated(p) {
+    const changes = this.state.applyTeams(p?.teams);
+    for (const { team, name } of changes) {
+      this.hud?.notify(team === this.state.team ? `Your border is now ${name.toUpperCase()}` : `Enemy border: ${name.toUpperCase()}`, 'info');
+    }
   }
 
   onRespawned(p) {
@@ -482,7 +503,11 @@ export class Game {
     this.stopLoop();
     this.input.setEnabled(false);
     this.input.exitLock();
-    this.callbacks.onMatchEnd?.(p, { myId: this.state.myId, team: this.state.team, mode: this.state.mode });
+    this.callbacks.onMatchEnd?.(p, {
+      myId: this.state.myId, team: this.state.team, mode: this.state.mode,
+      names: { bharat: this.state.teamName('bharat'), opfor: this.state.teamName('opfor') },
+      hasBots: this.state.hasBots()
+    });
   }
 
   // ================================================================== drone mode

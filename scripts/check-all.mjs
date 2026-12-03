@@ -41,7 +41,8 @@ function main() {
     const res = spawnSync(process.execPath, step.args, { cwd: step.cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     const output = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
     const counts = parseCounts(output);
-    const ok = res.status === 0 && (counts.fail ?? 0) === 0;
+    // a broken test file can leave the totals at "0 failed", so also look for a "not ok" line
+    const ok = res.status === 0 && (counts.fail ?? 0) === 0 && !/^\s*not ok /m.test(output);
     const secs = ((Date.now() - started) / 1000).toFixed(1);
     const detail = counts.tests !== null ? `${counts.pass ?? '?'} of ${counts.tests} passed` : ok ? 'ok' : 'failed';
     console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${step.name.padEnd(40)} ${detail}  (${secs}s)`);
