@@ -1,7 +1,8 @@
 // SHARED SOURCE FILE: edit /shared/world.js, then run `npm run sync`.
 // Identical copies live in server/src/shared/ and frontend/js/shared/.
 // Server physics and the 3D client MUST use the exact same world math, so this one file
-// holds the terrain, the bunkers (as collision boxes), movement rules and ray casting.
+// holds the terrain, the bunkers, sandbag walls, containers (as collision boxes), movement rules
+// and ray casting.
 //
 // Coordinates: x = east/west, z = north/south, y = up. The Bharat base is at z = -95,
 // the OPFOR base at z = +95. Yaw 0 looks toward -Z; forward = (-sin yaw, -cos yaw).
@@ -32,7 +33,7 @@ function clamp(v, lo, hi) {
 // ---------------------------------------------------------------------------
 // Terrain
 // ---------------------------------------------------------------------------
-export function getTerrainHeight(x, z) {
+function baseHeight(x, z) {
   // Glacial river valley with a gentle S-curve
   const riverCenter = Math.sin(x * 0.03) * 14;
   const distFromRiver = Math.abs(z - riverCenter);
@@ -54,6 +55,182 @@ export function getTerrainHeight(x, z) {
   const baseFlatten = 0.25 + 0.75 * (t * t * (3 - 2 * t));
 
   return hills * baseFlatten + valleyDip + ridgeNorth + ridgeSouth;
+}
+
+// ---------------------------------------------------------------------------
+// Cover sites: sandbag walls, shipping containers, barriers and the parking areas of the vehicles.
+// Every site levels the ground under itself (a "pad", blended smoothly into the hills around it),
+// so nothing floats or sinks on a slope and the boxes below can be simple and exact.
+// ---------------------------------------------------------------------------
+export const CONTAINER = Object.freeze({ short: 6.06, long: 12.19, wid: 2.44, hgt: 2.59, wall: 0.14 });
+export const SANDBAG_WALL = Object.freeze({ len: 4.4, wid: 0.7, hgt: 1.25 });
+export const BARRIER = Object.freeze({ len: 3.0, wid: 0.6, hgt: 0.9 });
+export const PAD_BLEND = 6; // metres over which a big levelled pad melts into the hills (small ones use less)
+
+const bag = (lx, lz, axis = 'x', len = SANDBAG_WALL.len) => ({ type: 'sandbag_wall', lx, lz, axis, len });
+const box = (lx, lz, color, axis = 'x', extra = {}) => ({ type: 'container', lx, lz, axis, len: CONTAINER.short, color, ...extra });
+const jersey = (lx, lz, axis = 'x') => ({ type: 'barrier', lx, lz, axis, len: BARRIER.len });
+
+// Local frame of a template: +z points toward the enemy (a site "facing -1" is turned half way round).
+const TEMPLATES = {
+  // Where the jeep and the truck are parked: a sandbag back wall and barriers at the sides.
+  motorpool: {
+    hx: 9.5, hz: 5.4,
+    props: [bag(-5.0, -4.5), bag(4.6, -4.5), jersey(-8.6, -1.6, 'z'), jersey(8.6, -1.6, 'z')],
+    vehicles: [{ key: 'jeep', type: 'jeep', lx: -4.4, lz: 0.4 }, { key: 'truck', type: 'truck', lx: 4.4, lz: 0.6 }]
+  },
+  // A container yard: three closed boxes with a fourth stacked on top, two open ones to hide in.
+  depot: {
+    hx: 10.5, hz: 6.8,
+    props: [
+      box(-6.6, -3.9, 'olive'), box(0, -3.9, 'rust'), box(6.6, -3.9, 'blue'),
+      box(0, -3.9, 'grey', 'x', { level: 1 }),
+      box(-5.3, 2.6, 'green', 'x', { open: '+x' }), box(5.3, 2.6, 'orange', 'x', { open: '-x' }),
+      bag(0, 5.6)
+    ]
+  },
+  // Three short sandbag walls with gaps to run through.
+  line: {
+    hx: 8.2, hz: 2.6,
+    props: [bag(-5.6, 0.8), bag(0, -0.8), bag(5.6, 0.8)]
+  },
+  // A machine-gun nest: a wall in front and two wings.
+  nest: {
+    hx: 3.8, hz: 3.2, blend: 3.5,
+    props: [bag(0, 2.1, 'x', 4.7), bag(-2.0, 0.6, 'z', 2.3), bag(2.0, 0.6, 'z', 2.3)]
+  },
+  // Two containers side by side (one open, its mouth turned to the alley between them) and sandbags.
+  cluster: {
+    hx: 8.5, hz: 6,
+    props: [box(-4.4, -2.6, 'olive'), box(4.4, -2.6, 'red', 'x', { open: '-x' }), bag(0, 3.4), bag(-6.4, 2.2, 'z', 2.6)]
+  },
+  // One long container, open at the end that looks toward the middle of the map.
+  hide: {
+    hx: 6.8, hz: 3.5,
+    props: [
+      { type: 'container', lx: 0, lz: 0, axis: 'x', len: CONTAINER.long, color: 'rust', open: 'in' },
+      bag(-3.0, 3.0), bag(3.6, 3.0, 'x', 3.2)
+    ]
+  },
+  // Where the machine-gun buggy waits (it points toward the checkpoint): sandbags along both sides, open at both ends.
+  buggypad: {
+    hx: 3.6, hz: 3.6, blend: 3.5,
+    props: [bag(0, -3.0, 'x', 3.4), bag(0, 3.0, 'x', 3.4)],
+    vehicles: [{ key: 'buggy', type: 'buggy', lx: 0, lz: 0, yawOffset: -Math.PI / 2 }]
+  },
+  // A short row of concrete barriers (checkpoint lanes).
+  barriers: {
+    hx: 3.4, hz: 1.2, blend: 3.5,
+    props: [jersey(-1.55, 0), jersey(1.55, 0)]
+  }
+};
+
+// id, template, x, z, facing (+1 = enemy toward +z, -1 = toward -z)
+const SITES = Object.freeze([
+  ['mp_n', 'motorpool', -24, -102, 1],
+  ['mp_s', 'motorpool', 6, 94, -1],
+  ['depot_n', 'depot', -52, -104, 1],
+  ['depot_s', 'depot', -50, 108, -1],
+  ['line_n1', 'line', -24, -58, 1],
+  ['line_n2', 'line', 26, -52, 1],
+  ['line_s1', 'line', 16, 44, -1],
+  ['line_s2', 'line', -16, 68, -1],
+  ['nest_n1', 'nest', 2, -36, 1],
+  ['nest_n2', 'nest', -76, -44, 1],
+  ['nest_s1', 'nest', -2, 24, -1],
+  ['nest_s2', 'nest', 26, 24, -1],
+  ['cluster_n', 'cluster', 20, -16, 1],
+  ['cluster_s', 'cluster', 28, 12, -1],
+  ['hide_n', 'hide', 46, -48, 1],
+  ['hide_s', 'hide', -54, 24, -1],
+  ['hide_w', 'hide', -46, -80, 1],
+  ['hide_e', 'hide', 72, 70, -1],
+  ['buggy', 'buggypad', 12, 6, 1]
+]);
+
+const FLIP = { '+x': '-x', '-x': '+x', '+z': '-z', '-z': '+z' };
+
+function padLevel(cx, cz, hx, hz) {
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (let i = 0; i <= 6; i++) {
+    for (let j = 0; j <= 6; j++) {
+      const h = baseHeight(cx - hx + (2 * hx * i) / 6, cz - hz + (2 * hz * j) / 6);
+      lo = Math.min(lo, h);
+      hi = Math.max(hi, h);
+    }
+  }
+  return (lo + hi) / 2;
+}
+
+function buildSites() {
+  const pads = [];
+  const props = [];
+  const vehicles = [];
+  for (const [id, tpl, cx, cz, facing] of SITES) {
+    const t = TEMPLATES[tpl];
+    const f = facing < 0 ? -1 : 1;
+    const level = padLevel(cx, cz, t.hx, t.hz);
+    pads.push(Object.freeze({ id, x: cx, z: cz, hx: t.hx, hz: t.hz, blend: t.blend ?? PAD_BLEND, level }));
+    t.props.forEach((p, i) => {
+      const x = cx + p.lx * f;
+      const z = cz + p.lz * f;
+      let open = p.open ?? null;
+      if (open === 'in') open = cx >= 0 ? '-x' : '+x'; // the end that looks toward the middle of the map
+      else if (open && f < 0) open = FLIP[open];
+      const dims = p.type === 'container'
+        ? { len: p.len, wid: CONTAINER.wid, hgt: CONTAINER.hgt }
+        : p.type === 'barrier'
+          ? { len: p.len, wid: BARRIER.wid, hgt: BARRIER.hgt }
+          : { len: p.len, wid: SANDBAG_WALL.wid, hgt: SANDBAG_WALL.hgt };
+      const lvl = p.level ?? 0;
+      props.push(Object.freeze({
+        id: `${id}_${i}`, type: p.type, site: id, x, z, axis: p.axis,
+        y: level + lvl * CONTAINER.hgt, ground: level, ...dims,
+        ...(p.type === 'container' ? { color: p.color, open, level: lvl } : {})
+      }));
+    });
+    for (const v of t.vehicles ?? []) {
+      vehicles.push(Object.freeze({
+        id: `${v.key}_${id}`, type: v.type, site: id, x: cx + v.lx * f, z: cz + v.lz * f,
+        yaw: (f > 0 ? Math.PI : 0) + (v.yawOffset ?? 0) * f
+      }));
+    }
+  }
+  return { pads: Object.freeze(pads), props: Object.freeze(props), vehicles: Object.freeze(vehicles) };
+}
+
+const BUILT = buildSites();
+export const PADS = BUILT.pads;
+export const PROPS = BUILT.props;
+/** Where the vehicles wait at the start (and come back to after being destroyed). */
+export const VEHICLE_SPAWNS = BUILT.vehicles;
+
+/** How strongly the levelled ground of a cover site holds at (x, z): 1 on a pad, 0 away from all of them. */
+export function padWeight(x, z) {
+  let w = 0;
+  for (const p of PADS) {
+    const dx = Math.max(0, Math.abs(x - p.x) - p.hx);
+    const dz = Math.max(0, Math.abs(z - p.z) - p.hz);
+    const d = Math.hypot(dx, dz);
+    if (d >= p.blend) continue;
+    const t = 1 - d / p.blend;
+    w = Math.max(w, t * t * (3 - 2 * t));
+  }
+  return w;
+}
+
+export function getTerrainHeight(x, z) {
+  let h = baseHeight(x, z);
+  for (const p of PADS) {
+    const dx = Math.max(0, Math.abs(x - p.x) - p.hx);
+    const dz = Math.max(0, Math.abs(z - p.z) - p.hz);
+    const d = Math.hypot(dx, dz);
+    if (d >= p.blend) continue;
+    const t = 1 - d / p.blend;
+    h += (p.level - h) * (t * t * (3 - 2 * t));
+  }
+  return h;
 }
 
 function terrainNormal(x, z) {
@@ -114,16 +291,63 @@ function buildObstacles() {
       maxY: bagGround + 1.1
     }));
   }
+  for (const p of PROPS) boxes.push(...propBoxes(p));
   return Object.freeze(boxes);
 }
 
+/** The collision boxes of one prop. A box that nobody can walk through but bullets and eyes can
+ *  also stop is `kind` 'wall' / 'container' / 'barrier'; a container's roof is `kind: 'roof'`
+ *  (overhead: it blocks bullets, sight and drones, but never walking). */
+function propBoxes(p) {
+  const hl = p.len / 2;
+  const hw = p.wid / 2;
+  const alongX = p.axis === 'x';
+  const minX = p.x - (alongX ? hl : hw);
+  const maxX = p.x + (alongX ? hl : hw);
+  const minZ = p.z - (alongX ? hw : hl);
+  const maxZ = p.z + (alongX ? hw : hl);
+  const bottom = p.level ? p.y : p.ground - 0.6; // the lowest box is sunk a little: no gap shows
+  const whole = (kind) => [Object.freeze({
+    id: p.id, kind, prop: p.id, minX, maxX, minZ, maxZ, minY: bottom, maxY: p.y + p.hgt
+  })];
+  if (p.type === 'sandbag_wall') return whole('wall');
+  if (p.type === 'barrier') return whole('barrier');
+  if (!p.open) return whole('container');
+
+  // A container that is open at one end: two side walls, a back wall and a roof (the inside is a hiding place).
+  const t = CONTAINER.wall;
+  const part = (suffix, kind, x0, x1, z0, z1, y0, y1) => Object.freeze({
+    id: `${p.id}_${suffix}`, kind, prop: p.id, minX: x0, maxX: x1, minZ: z0, maxZ: z1, minY: y0, maxY: y1
+  });
+  const top = p.y + p.hgt;
+  const sign = p.open.startsWith('+') ? 1 : -1; // which end is open
+  if (alongX) {
+    const backX0 = sign > 0 ? minX : maxX - t;
+    return [
+      part('side_a', 'container', minX, maxX, minZ, minZ + t, bottom, top),
+      part('side_b', 'container', minX, maxX, maxZ - t, maxZ, bottom, top),
+      part('back', 'container', backX0, backX0 + t, minZ, maxZ, bottom, top),
+      part('roof', 'roof', minX, maxX, minZ, maxZ, top - 0.16, top)
+    ];
+  }
+  const backZ0 = sign > 0 ? minZ : maxZ - t;
+  return [
+    part('side_a', 'container', minX, minX + t, minZ, maxZ, bottom, top),
+    part('side_b', 'container', maxX - t, maxX, minZ, maxZ, bottom, top),
+    part('back', 'container', minX, maxX, backZ0, backZ0 + t, bottom, top),
+    part('roof', 'roof', minX, maxX, minZ, maxZ, top - 0.16, top)
+  ];
+}
+
 export const OBSTACLES = buildObstacles();
+/** What blocks walking (everything except overhead roofs). */
+export const SOLID_OBSTACLES = Object.freeze(OBSTACLES.filter((b) => b.kind !== 'roof'));
 
 /** Push a circle (x, z, radius) out of every obstacle. Returns the corrected {x, z}. */
 export function resolveObstacles(x, z, radius = PLAYER_RADIUS) {
   for (let pass = 0; pass < 3; pass++) {
     let moved = false;
-    for (const b of OBSTACLES) {
+    for (const b of SOLID_OBSTACLES) {
       if (x < b.minX - radius || x > b.maxX + radius || z < b.minZ - radius || z > b.maxZ + radius) continue;
       const cx = clamp(x, b.minX, b.maxX);
       const cz = clamp(z, b.minZ, b.maxZ);

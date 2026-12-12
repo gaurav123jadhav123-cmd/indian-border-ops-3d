@@ -31,6 +31,14 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
   const adaptive = new AdaptiveScale();
   const fpsMeter = new FpsMeter();
 
+  // Compile every shader of the world now, while the match is loading, instead of one at a time the first time something comes
+  // into view (that shows up as a stutter, worst on phones). Soldiers and weapons are cheap and compile when they appear.
+  try {
+    stage.renderer.compile(stage.scene, stage.camera);
+  } catch (err) {
+    console.warn('render: shaders could not be compiled ahead of time', err);
+  }
+
   const views = new Map(); // player id -> SoldierView
   let selfView = null;
   let selfTeam = null;
@@ -133,7 +141,7 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
 
       fpsMeter.sample(dt * 1000);
       const before = adaptive.scale;
-      adaptive.sample(dt * 1000);
+      if (!globalThis.__BOP_NO_ADAPT__) adaptive.sample(dt * 1000); // the switch is for screenshot runs on a slow software renderer
       if (adaptive.scale !== before) stage.setScale(adaptive.scale);
 
       stage.render();

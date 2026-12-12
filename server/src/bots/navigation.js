@@ -1,7 +1,7 @@
 // How a bot finds its way and what it can see. Built on the very same world the players live in
 // (shared/world.js), so a bot is never "inside" a wall and never sees through a hill.
 import {
-  MAP_HALF_SIZE, PLAYER_RADIUS, OBSTACLES, getTerrainHeight
+  MAP_HALF_SIZE, PLAYER_RADIUS, OBSTACLES, SOLID_OBSTACLES, getTerrainHeight
 } from '../shared/world.js';
 
 const CELL = 2; // metres per grid cell
@@ -89,7 +89,7 @@ export function lineOfSight(ax, ay, az, bx, by, bz, smokes = null) {
 // Walking: a coarse grid with A*
 // ---------------------------------------------------------------------------
 export class NavGrid {
-  constructor(obstacles = OBSTACLES) {
+  constructor(obstacles = SOLID_OBSTACLES) { // overhead roofs do not stop anyone walking
     this.size = SIZE;
     this.blocked = new Uint8Array(SIZE * SIZE);
     for (const b of obstacles) {

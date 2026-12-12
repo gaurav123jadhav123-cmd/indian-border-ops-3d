@@ -4,9 +4,11 @@
 //                code), the real backend routes (accounts, loadouts, leaderboard) and the real game-server
 //                logic (rooms, combat, anti-cheat).
 // What is faked: Express and Socket.IO transports (calls go straight to the route/socket handlers)
-//                and three.js (test/stubs/three-stub.js), because this machine has no network to
-//                install them. So these tests prove the pieces are wired together correctly; they cannot
-//                prove how the 3D scene looks or how fast it runs on a phone.
+//                (the transports only; three.js is the REAL library, test/vendor/three.module.r160.js, served in
+//                place of the CDN file and drawn by the software renderer of headless Chromium, so a page that
+//                draws wrongly or throws in WebGL fails here). These tests prove the pieces are wired together
+//                correctly and that the whole scene renders without errors; they cannot prove how fast it runs on a phone.
+//                REAL_THREE=<path to another three.module.js> swaps the library (for trying a new version).
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -82,7 +84,8 @@ export async function startHarness() {
   const origin = `http://127.0.0.1:${server.address().port}`;
 
   const browser = await chromium.launch();
-  const stubThree = fs.readFileSync(path.join(FRONTEND, 'test/stubs/three-stub.js'), 'utf8');
+  // The real three.js (WebGL, drawn by the software renderer of headless Chromium).
+  const three = fs.readFileSync(process.env.REAL_THREE || path.join(FRONTEND, 'test/vendor/three.module.r160.js'), 'utf8');
   const stubIo = fs.readFileSync(path.join(FRONTEND, 'test/stubs/socketio-shim.js'), 'utf8');
   const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
 
@@ -104,7 +107,7 @@ export async function startHarness() {
         else log.console.push(m.text());
       });
 
-      await context.route('https://unpkg.com/three@0.160.0/**', (r) => r.fulfill({ contentType: 'text/javascript', headers: cors, body: stubThree }));
+      await context.route('https://unpkg.com/three@0.160.0/**', (r) => r.fulfill({ contentType: 'text/javascript', headers: cors, body: three }));
       await context.route('https://cdn.socket.io/**', (r) => r.fulfill({ contentType: 'text/javascript', headers: cors, body: stubIo }));
       await context.route(/\/room\/[^/?#]+(\?.*)?$/, async (route) => {
         const request = route.request();
@@ -171,6 +174,16 @@ export async function startHarness() {
         HTMLCanvasElement.prototype.requestPointerLock = function request() { setLock(this); };
         document.exitPointerLock = () => setLock(null);
       });
+      // The browser here draws with a software renderer, so a rich scene runs at a few frames a second, and the game slows
+      // itself down below 10 (a frame never counts for more than 0.1 s). These tests are about behaviour, not looks, so the pages
+      // run at the lightest quality unless E2E_QUALITY says otherwise (E2E_QUALITY=high or auto exercises the other presets;
+      // the walking-speed check is only meaningful with a renderer that keeps up).
+      const quality = process.env.E2E_QUALITY ?? 'low';
+      if (quality !== 'auto') {
+        await page.addInitScript((q) => {
+          try { if (!localStorage.getItem('bop.settings.v1')) localStorage.setItem('bop.settings.v1', JSON.stringify({ quality: q })); } catch { /* no storage */ }
+        }, quality);
+      }
       if (init) await page.addInitScript(init);
       return page;
     },
