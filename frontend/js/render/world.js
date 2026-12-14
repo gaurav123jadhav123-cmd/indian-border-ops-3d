@@ -8,11 +8,11 @@ import { buildManMade } from './manmade.js';
 
 export { SKY_HORIZON };
 
-export function buildWorld({ scene, quality }) {
+export function buildWorld({ scene, quality, renderer }) {
   const parts = [];
   const build = (name, fn) => {
     try {
-      const part = fn({ scene, quality });
+      const part = fn({ scene, quality, renderer });
       parts.push(part);
       return part;
     } catch (err) {

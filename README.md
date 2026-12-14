@@ -4,7 +4,8 @@ A 3D browser multiplayer PVP first-person shooter set on the Himalayan border. I
 phone or PC browser (touch controls on phones, mouse and keyboard on PCs).
 
 - **Indian Army arsenal**: SIG 716 G2, AK-203, INSAS 1B1, Tavor TAR-21, ASMI 9mm, Dragunov SVD, Pistol Auto 9mm 1A and the Carl Gustaf M4 launcher. Air drops also carry the Sako TRG-42, Vidhwansak AMR and Negev NG7.
-- **Border terrain**: a high-altitude sector with ridges, bunkers, a checkpoint, watchtowers, a frozen river valley and air-drop zones. The ground height is the same code on the server and in your browser, so what you see is what you bump into.
+- **Border terrain**: a high-altitude sector with ridges, bunkers, a checkpoint, watchtowers, a frozen river valley and air-drop zones. The ground height is the same code on the server and in your browser, so what you see is what you bump into. The ground is painted with real-looking dust, scree, bare rock, snow and river ice, with a gravel road and wheel ruts between the two bases (see **Graphics**).
+- **Cover**: sandbag walls, shipping containers (some open at one end: hiding places you can walk into) and jersey barriers at every cover site.
 - **Tactical gear**: frag and smoke grenades, a missile strike, a first-person FPV attack drone and a third-person recon drone.
 - **Air drops**: supply crates fall from the sky on a timer and carry the best weapons and armour.
 - **Movement and healing**: sprint, crouch, prone, lean, bandages, first aid kits, medkits and energy drinks.
@@ -186,6 +187,35 @@ network `?api=http://host:port&server=http://host:port` points the page at other
 
 ---
 
+## Graphics
+
+What you see on the map, and how it is made. **Nothing is downloaded**: there are no image or model files. Every texture is painted by your
+phone's graphics chip while the match loads (a fraction of a second), so the page stays small.
+
+- **Sky and light**: a sky that is deep blue overhead and pale toward the horizon, soft drifting clouds, one sun that lights the land, casts the shadows and shines in the metal. Distant land fades into haze.
+- **Ground**: five surfaces (dust with pebbles, scree, bare rock, snow, river ice) blended by height and steepness. Snow lies on the high ground, the frozen river is ice, steep slopes are rock and scree. Large patches vary in colour so nothing looks tiled.
+- **Roads and worn ground**: a pale gravel road runs from one base's motor pool, past the checkpoint, to the other's, with two wheel ruts in it. Tracks lead off it to the cover sites, footpaths to the watchtowers and hideouts. Cover sites, the bases and the checkpoint plaza are trampled bare. Oil stains darken the ground where vehicles wait.
+- **Cover sites**: each is perfectly flat, so sandbag walls, containers and barriers really stand on the ground and nothing floats or sinks.
+- **Props**: sandbag walls (eight rounded courses of woven bags), shipping containers in seven paints (corrugated steel, worn paint, rust, lettering and ID codes; some open at one end), and concrete Jersey barriers with steel lifting loops (about half painted in red and white bands).
+
+| Setting | Resolution | Shadows | Reflections | Ground |
+|---|---|---|---|---|
+| Low | normal | off | off | 4 surfaces, no relief |
+| Medium | 1.5x | on | sky reflections | + relief (stones and cracks catch the light), wheel ruts lean the surface |
+| High | 2x, smoothed edges | sharp, big | sky reflections | + gravel surface, relief on every surface, a finer worn-ground map |
+
+*Menu (☰) > Settings > Graphics.* **Auto** picks High on a computer, Low on a phone with 4 cores or fewer (or 3 GB or less), Medium on other phones, and lowers the resolution by itself if frames take too long.
+If a phone cannot compile the ground shader, the game falls back to plain vertex colours instead of losing the ground. A lost graphics context ends the match with a message (go back to the lobby and join again).
+
+For developers, under `frontend/js/render`:
+
+- `env/`: the sun (`sun.js`: one direction and colour shared by the light, the shadow and the sky, so they always agree), the sky dome and clouds, and the reflection map.
+- `ground/`: `lattice.js` + `mesh.js` (the terrain mesh: its lines pass exactly through the edges of every flat pad), `glsl.js` (the texture painters), `bake.js` (paints them into textures once), `groundmap.js` + `layout.js` (where the roads, tracks and bare patches are: edit `ROADS` and `YARDS` to move them), `shader.js` + `material.js` (blends everything inside three.js's standard material, so sun, shadows, fog and reflections work as for any object).
+- `props/`: sandbags, containers, barriers and their textures. Where they stand comes from `shared/world.js` (`PROPS`), the same list the server uses for collision.
+- Budgets (checked by `frontend/test/unit/quality.test.js` and measured with `shoot.mjs`): about 20 to 60 draw calls, 25k to 65k triangles, 18 to 26 textures. The ground and road layout have their own tests (`ground.test.js`).
+
+---
+
 ## Tests
 
 ```
@@ -197,7 +227,7 @@ npm run test:browser   the same plus the browser tests (needs Playwright and Chr
 |---|---|
 | `server/test` | Combat, damage, grenades, rockets, missiles, drones, air drops, healing, anti-cheat, rate limits, message validation, rooms. Also the two groups (free choice, full groups, balancing), border names (one per group, no duplicates), bot filling and practice matches, and the bots themselves (sight through walls and smoke, walking around buildings, personalities, skill levels, whole 5 against 5 matches that must follow every rule). |
 | `backend/test` | Sign-up and login, guests, tokens, loadouts, leaderboard, match reports, the database file |
-| `frontend/test/unit` | Settings, REST client, connection and reconnect logic, movement, input, smoothing, game state, graphics quality, small helpers (damage arrows, hit test, result text), the lobby's match form (room codes, groups, which border names may be typed, the request sent to the server) and source guards (imports resolve, no unsafe HTML, the 3D engine kept out of game logic) |
+| `frontend/test/unit` | Settings, REST client, connection and reconnect logic, movement, input, smoothing, game state, graphics quality, the sky and sun, the ground (mesh lines, flat cover-site pads, roads, the worn-ground map), the props, small helpers (damage arrows, hit test, result text), the lobby's match form (room codes, groups, which border names may be typed, the request sent to the server) and source guards (imports resolve, no unsafe HTML, the 3D engine kept out of game logic) |
 | `test/integration` | The real browser-side client code against the real backend and game server in one process: sign-in, join, walking without corrections, a cheat being pulled back, a fight, the leaderboard, play again, reconnect, a second device |
 | `frontend/test/e2e` | A real Chromium page playing a whole match: lobby, accounts, keyboard and touch play, death and respawn, menus, drones, healing, reconnect, button layout on three phone sizes. Also the Solo vs bots tab, joining a room whose group already has a name, a full group, the invite link, and bots walking and shooting. |
 
@@ -205,7 +235,7 @@ npm run test:browser   the same plus the browser tests (needs Playwright and Chr
 real packages (Express, Socket.IO, Three.js) were not installed there:
 
 - The two small start-up files (`backend/src/index.js`, `server/src/index.js`) and `backend/src/app.js`, which connect Express and Socket.IO to the tested code, were run only against stand-ins. If something is wrong on your first start, it will be in those lines.
-- The browser tests use a stand-in for Three.js, so they prove the game logic, controls and screens, but not how the 3D scene looks or how fast it runs. Check that on your own phone, and use **Settings > Graphics** if it is slow.
+- The browser tests run the real Three.js (a copy in `frontend/test/vendor`) in a headless Chromium that draws with the processor, so they prove the game logic, controls, screens and that the 3D scene compiles and draws without errors, but not how fast it runs on a phone. Check that on your own phone, and use **Settings > Graphics** if it is slow.
 - Touch feel (button size, thumb reach, sensitivity) can only be judged by playing.
 
 ---

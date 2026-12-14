@@ -208,11 +208,22 @@ try {
     const sp = serverPlayer(room, 'Desk');
     await track(page, ['correction']);
     await sleep(300);
+    // The game never moves a soldier by more than 0.1 s per frame, so on a slow machine (software rendering) a fixed hold
+    // covers less ground. The walk is therefore judged against the frames the page really drew, not against the wall clock.
+    await page.evaluate(() => {
+      window.__walkDts = [];
+      window.__walkRec = true;
+      let last = performance.now();
+      const frame = (t) => { window.__walkDts.push(t - last); last = t; if (window.__walkRec) requestAnimationFrame(frame); };
+      requestAnimationFrame(frame);
+    });
     const a = (await gameInfo(page)).pos;
     await page.keyboard.down('KeyW'); await sleep(800); await page.keyboard.up('KeyW');
     const b = (await gameInfo(page)).pos;
     const walked = Math.hypot(b.x - a.x, b.z - a.z);
-    check('walking moves the soldier about 5m a second', walked > 3 && walked < 7, `walked ${walked.toFixed(2)}`);
+    const dts = await page.evaluate(() => { window.__walkRec = false; return window.__walkDts; });
+    const expected = 6.2 * dts.reduce((sum, d) => sum + Math.min(d / 1000, 0.1), 0); // MOVE.baseSpeed, standing
+    check('walking moves the soldier at walking speed (6.2 m a second)', walked > 0.5 * expected && walked < 1.15 * expected + 0.3 && walked > 0.8, `walked ${walked.toFixed(2)} m, about ${expected.toFixed(2)} expected from ${dts.length} frames`);
     await sleep(200);
     check('the server agrees with the client position', Math.hypot(sp.x - b.x, sp.z - b.z) < 1.5, `server ${sp.x.toFixed(1)},${sp.z.toFixed(1)} client ${b.x.toFixed(1)},${b.z.toFixed(1)}`);
     check('no anti-cheat corrections for honest play', (await events(page, 'correction')).length === 0);

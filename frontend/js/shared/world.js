@@ -220,17 +220,29 @@ export function padWeight(x, z) {
   return w;
 }
 
+/**
+ * The ground height at (x, z): the hills, pulled toward the level of every cover site whose flat pad is near.
+ * On a pad the height is exactly its level (props stand on flat ground). Where the soft edges of two pads overlap,
+ * the pads are mixed in proportion to how close each one is, and the nearer one wins the closer you get to it:
+ * there is no step and no order in which the pads happen to be listed.
+ * (With one pad in reach this is the plain smoothstep blend: hills + (level - hills) * weight.)
+ */
 export function getTerrainHeight(x, z) {
-  let h = baseHeight(x, z);
+  let num = baseHeight(x, z); // the hills count as a weight of 1
+  let den = 1;
   for (const p of PADS) {
     const dx = Math.max(0, Math.abs(x - p.x) - p.hx);
     const dz = Math.max(0, Math.abs(z - p.z) - p.hz);
     const d = Math.hypot(dx, dz);
     if (d >= p.blend) continue;
     const t = 1 - d / p.blend;
-    h += (p.level - h) * (t * t * (3 - 2 * t));
+    const w = t * t * (3 - 2 * t);
+    if (w >= 1 - 1e-12) return p.level; // on the pad itself
+    const c = w / (1 - w); // grows without limit as the pad is reached
+    num += p.level * c;
+    den += c;
   }
-  return h;
+  return num / den;
 }
 
 function terrainNormal(x, z) {

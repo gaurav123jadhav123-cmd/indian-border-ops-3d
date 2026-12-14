@@ -22,7 +22,7 @@ const NAME_TAG_RANGE = 90;
 
 export function createRenderer({ canvas, doc = globalThis.document, quality, width, height, devicePixelRatio }) {
   const stage = createStage({ canvas, quality, width, height, devicePixelRatio });
-  const world = buildWorld({ scene: stage.scene, quality });
+  const world = buildWorld({ scene: stage.scene, quality, renderer: stage.renderer });
   const factory = new SoldierFactory({ doc });
   const entities = new EntityRenderer({ scene: stage.scene });
   const effects = new Effects({ scene: stage.scene, maxFx: quality.maxFx });

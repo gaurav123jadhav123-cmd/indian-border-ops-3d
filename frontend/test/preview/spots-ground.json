@@ -1,0 +1,10 @@
+[
+ { "name": "g-road-main", "x": -20, "z": -82, "rel": true, "look": [-11, 0.2, -60] },
+ { "name": "g-valley-ice", "x": -10, "z": -26, "rel": true, "look": [-10, 0.4, -2] },
+ { "name": "g-pad-line", "x": 26, "z": -40, "rel": true, "look": [26, 1.0, -52] },
+ { "name": "g-north-ridge", "x": 0, "z": -100, "yaw": 0, "pitch": 0.12 },
+ { "name": "g-slope-west", "x": -60, "z": -30, "rel": true, "look": [-85, 3, -30] },
+ { "name": "g-centre", "x": 0, "z": -100, "yaw": 3.14159, "pitch": 0.02 },
+ { "name": "g-depot", "x": -52, "z": -88, "rel": true, "look": [-52, 1.3, -105] },
+ { "name": "g-close", "x": -8, "z": -40, "rel": true, "look": [-8, 0.0, -35] }
+]

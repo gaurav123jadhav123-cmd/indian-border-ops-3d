@@ -4,15 +4,18 @@
 export const QUALITY_PRESETS = Object.freeze({
   low: Object.freeze({
     name: 'low', pixelRatio: 1, antialias: false, shadows: false, shadowMapSize: 0,
-    terrainSegments: 64, ringSegments: 30, fogDensity: 0.0065, far: 520, skyRadius: 400, maxFx: 28, nameTags: true
+    terrainStep: 5.5, ringStep: 8, anisotropy: 2, groundMapSize: 512, fogDensity: 0.0042, far: 520, skyRadius: 400, maxFx: 28, nameTags: true,
+    exposure: 1.1, envMap: false, clouds: 1
   }),
   medium: Object.freeze({
     name: 'medium', pixelRatio: 1.5, antialias: false, shadows: true, shadowMapSize: 1024,
-    terrainSegments: 96, ringSegments: 60, fogDensity: 0.0055, far: 650, skyRadius: 500, maxFx: 48, nameTags: true
+    terrainStep: 3.6, ringStep: 6, anisotropy: 4, groundMapSize: 512, fogDensity: 0.0038, far: 650, skyRadius: 500, maxFx: 48, nameTags: true,
+    exposure: 1.0, envMap: true, clouds: 2
   }),
   high: Object.freeze({
     name: 'high', pixelRatio: 2, antialias: true, shadows: true, shadowMapSize: 2048,
-    terrainSegments: 128, ringSegments: 60, fogDensity: 0.005, far: 700, skyRadius: 550, maxFx: 80, nameTags: true
+    terrainStep: 2.4, ringStep: 5, anisotropy: 8, groundMapSize: 1024, fogDensity: 0.0034, far: 700, skyRadius: 550, maxFx: 80, nameTags: true,
+    exposure: 1.0, envMap: true, clouds: 2
   })
 });
 

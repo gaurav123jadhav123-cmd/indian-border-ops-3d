@@ -1,71 +1,156 @@
-// The ground: the playable sector and the mountains beyond the border.
-// Heights come from shared/world.js - the same code the server uses for collisions - so what you see
-// is exactly what you stand on.
+// The ground: the playable sector and the land beyond the border.
+// Heights come from shared/world.js - the same code the server uses for collisions - so what you see is exactly
+// what you stand on. The mesh lines pass through the edges of every flat cover-site pad (ground/lattice.js), so a
+// container or a sandbag wall on a pad stands on truly flat ground.
+//
+// The surface is painted by the ground shader (ground/shader.js): earth, gravel, rock, snow and ice textures made on
+// the graphics chip when the match loads, blended by height, steepness and the "worn ground" map (roads, tracks, bare
+// patches). If that shader cannot run on this phone, the ground falls back to plain colours by height.
 import * as THREE from 'three';
-import { MAP_HALF_SIZE, getTerrainHeight } from '../shared/world.js';
+import { MAP_HALF_SIZE, PADS, getTerrainHeight } from '../shared/world.js';
 import { createPart } from './part.js';
+import { sectorLines, outerLines } from './ground/lattice.js';
+import { buildGrid } from './ground/mesh.js';
+import { buildGroundMap } from './ground/groundmap.js';
+import { bakeGroundTextures } from './ground/bake.js';
+import { createGroundMaterial } from './ground/material.js';
+import { MARK } from './ground/shader.js';
+import { dataTexture } from './proctex.js';
+
+const TIERS = { low: 0, medium: 1, high: 2 };
+const RING_HALF = 300;
+const RING_OVERLAP = 2;
 
 const hash = (x, z) => {
   const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
   return s - Math.floor(s);
 };
 
-/** Himalayan colouring by height: glacial ice -> slate -> granite -> snow, with a little grain. */
+/** The plain fallback: colour by height, glacial ice -> slate -> granite -> snow, with a little grain. */
 export function terrainColor(y, x = 0, z = 0) {
   let r;
   let g;
   let b;
-  if (y < -1.4) [r, g, b] = [0.45, 0.68, 0.82];       // frozen river ice
-  else if (y < 4.5) [r, g, b] = [0.42, 0.39, 0.34];   // rocky slate
-  else if (y < 10.5) [r, g, b] = [0.55, 0.54, 0.52];  // high-altitude granite
-  else [r, g, b] = [0.90, 0.94, 0.98];                 // snow-capped peaks
+  if (y < -1.4) [r, g, b] = [0.40, 0.55, 0.66];       // frozen river ice
+  else if (y < 4.5) [r, g, b] = [0.26, 0.225, 0.18];  // dry earth and slate
+  else if (y < 10.5) [r, g, b] = [0.33, 0.30, 0.26];  // high-altitude granite
+  else [r, g, b] = [0.78, 0.82, 0.88];                 // snow-capped peaks
   const grain = (hash(x, z) - 0.5) * 0.07;
   return [Math.min(1, Math.max(0, r + grain)), Math.min(1, Math.max(0, g + grain)), Math.min(1, Math.max(0, b + grain))];
 }
 
-function fillHeights(geo, heightOf) {
+// The meshes never change, so their arrays are made once per page and shared by every match.
+const sectorCache = new Map();
+const ringCache = new Map();
+const mapCache = new Map();
+
+function sectorGrid(step) {
+  if (!sectorCache.has(step)) {
+    const { xs, zs } = sectorLines({ half: MAP_HALF_SIZE, maxStep: step, pads: PADS });
+    sectorCache.set(step, buildGrid({ xs, zs, heightAt: getTerrainHeight }));
+  }
+  return sectorCache.get(step);
+}
+
+function ringGrid(firstStep) {
+  if (!ringCache.has(firstStep)) {
+    const lines = outerLines({ inner: MAP_HALF_SIZE, outer: RING_HALF, firstStep, overlap: RING_OVERLAP });
+    const edge = MAP_HALF_SIZE - RING_OVERLAP;
+    ringCache.set(firstStep, buildGrid({
+      xs: lines,
+      zs: lines,
+      heightAt: getTerrainHeight,
+      // the cells that lie entirely under the playable sector are not drawn
+      skipCell: (x0, x1, z0, z1) => x0 >= -edge - 1e-6 && x1 <= edge + 1e-6 && z0 >= -edge - 1e-6 && z1 <= edge + 1e-6,
+      // under the sector's edge the land sits a metre lower, so it can never poke through
+      dropY: (x, z) => (Math.max(Math.abs(x), Math.abs(z)) < MAP_HALF_SIZE - 1e-6 ? 1 : 0)
+    }));
+  }
+  return ringCache.get(firstStep);
+}
+
+function groundMap(size) {
+  if (!mapCache.has(size)) mapCache.set(size, buildGroundMap({ size }));
+  return mapCache.get(size);
+}
+
+function geometryOf(grid) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(grid.positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(grid.normals, 3));
+  geo.setIndex(new THREE.BufferAttribute(grid.indices, 1));
+  return geo;
+}
+
+function addColors(geo) {
   const pos = geo.attributes.position;
   const colors = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    const { y, drawnY } = heightOf(x, z);
-    pos.setY(i, y);
-    const c = terrainColor(drawnY, x, z);
+    const c = terrainColor(pos.getY(i), pos.getX(i), pos.getZ(i));
     colors[i * 3] = c[0];
     colors[i * 3 + 1] = c[1];
     colors[i * 3 + 2] = c[2];
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-  pos.needsUpdate = true;
-  geo.computeVertexNormals();
 }
 
-/** Returns { follow?(x, y, z), dispose() }. */
-export function buildTerrain({ scene, quality }) {
+/** Returns { dispose() }. */
+export function buildTerrain({ scene, quality, renderer }) {
   const { track, add, dispose } = createPart(scene);
-  const terrainMat = track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.05 }));
+  const tier = TIERS[quality.name] ?? 1;
 
-  // --- the playable sector -------------------------------------------------
-  const size = MAP_HALF_SIZE * 2;
-  const terrainGeo = track(new THREE.PlaneGeometry(size, size, quality.terrainSegments, quality.terrainSegments));
-  terrainGeo.rotateX(-Math.PI / 2);
-  fillHeights(terrainGeo, (x, z) => { const y = getTerrainHeight(x, z); return { y, drawnY: y }; });
-  const terrain = add(new THREE.Mesh(terrainGeo, terrainMat));
-  terrain.receiveShadow = true;
+  const sectorGeo = track(geometryOf(sectorGrid(quality.terrainStep)));
+  const ringGeo = track(geometryOf(ringGrid(quality.ringStep)));
+  const plain = track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.05 }));
 
-  // --- mountains beyond the border, so there is no void at the edge -------------
-  // Same height function, coarser grid. Under the playable sector it sits 1m lower (hidden),
-  // at the edge it meets the terrain exactly.
-  const ringHalf = 300;
-  const ringGeo = track(new THREE.PlaneGeometry(ringHalf * 2, ringHalf * 2, quality.ringSegments, quality.ringSegments));
-  ringGeo.rotateX(-Math.PI / 2);
-  fillHeights(ringGeo, (x, z) => {
-    const inside = Math.max(Math.abs(x), Math.abs(z)) < MAP_HALF_SIZE - 1e-6;
-    const y = getTerrainHeight(x, z);
-    return { y: y - (inside ? 1 : 0), drawnY: y };
-  });
-  add(new THREE.Mesh(ringGeo, terrainMat));
+  let nearMat = plain;
+  let farMat = plain;
+  let painted = false;
+  try {
+    const baked = track(bakeGroundTextures(renderer, { tier, maxAnisotropy: quality.anisotropy ?? 4 }));
+    const map = groundMap(quality.groundMapSize ?? 512);
+    const mapTexture = track(dataTexture(THREE, map.data, map.size, map.size, { srgb: false, wrap: false, anisotropy: 2 }));
+    nearMat = track(createGroundMaterial({ tier, baked, map: { texture: mapTexture, size: map.size, half: map.half } }));
+    farMat = track(createGroundMaterial({ tier, baked, far: true }));
+    painted = true;
+  } catch (err) {
+    console.warn('terrain: the ground shader could not be set up, using plain colours', err);
+  }
+  if (!painted) {
+    addColors(sectorGeo);
+    addColors(ringGeo);
+  }
 
-  return { dispose };
+  const sector = add(new THREE.Mesh(sectorGeo, nearMat));
+  sector.receiveShadow = true;
+  const ring = add(new THREE.Mesh(ringGeo, farMat));
+
+  // If the graphics chip refuses the ground shader, the ground must not vanish: switch to plain colours.
+  const debug = renderer?.debug;
+  const previousHook = debug?.onShaderError ?? null;
+  let fellBack = false;
+  if (debug && painted) {
+    debug.onShaderError = (gl, program, vertexShader, fragmentShader) => {
+      let source = '';
+      try { source = gl.getShaderSource(fragmentShader) ?? ''; } catch { /* the context is gone */ }
+      console.error('shader error:', gl.getProgramInfoLog(program), gl.getShaderInfoLog?.(vertexShader), gl.getShaderInfoLog?.(fragmentShader));
+      if (previousHook) previousHook(gl, program, vertexShader, fragmentShader);
+      if (source.includes(MARK) && !fellBack) {
+        fellBack = true;
+        addColors(sectorGeo);
+        addColors(ringGeo);
+        sector.material = plain;
+        ring.material = plain;
+        console.warn('terrain: the ground shader failed on this device, using plain colours');
+      }
+    };
+  }
+
+  return {
+    painted,
+    dispose() {
+      if (debug && painted) debug.onShaderError = previousHook;
+      dispose();
+    }
+  };
 }
