@@ -1,0 +1,10 @@
+[
+ { "name": "f-north", "x": 0, "z": -118, "yaw": 0, "pitch": 0.14 },
+ { "name": "f-south", "x": 0, "z": 118, "yaw": 3.14159, "pitch": 0.14 },
+ { "name": "f-east", "x": 118, "z": 40, "yaw": -1.5708, "pitch": 0.10 },
+ { "name": "f-west", "x": -118, "z": 40, "yaw": 1.5708, "pitch": 0.10 },
+ { "name": "f-from-base", "x": 0, "z": -100, "yaw": 3.14159, "pitch": 0.20 },
+ { "name": "f-valley-east", "x": 40, "z": 30, "yaw": -1.5708, "pitch": 0.06 },
+ { "name": "f-corner", "x": 110, "z": -110, "yaw": 0.785, "pitch": 0.14 },
+ { "name": "f-from-base2", "x": -50, "z": 100, "yaw": 0.4, "pitch": 0.18 }
+]

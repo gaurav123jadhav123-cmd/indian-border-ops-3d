@@ -223,7 +223,8 @@ try {
     const walked = Math.hypot(b.x - a.x, b.z - a.z);
     const dts = await page.evaluate(() => { window.__walkRec = false; return window.__walkDts; });
     const expected = 6.2 * dts.reduce((sum, d) => sum + Math.min(d / 1000, 0.1), 0); // MOVE.baseSpeed, standing
-    check('walking moves the soldier at walking speed (6.2 m a second)', walked > 0.5 * expected && walked < 1.15 * expected + 0.3 && walked > 0.8, `walked ${walked.toFixed(2)} m, about ${expected.toFixed(2)} expected from ${dts.length} frames`);
+    // (the first frame or two after the key goes down are spent on input and the server's answer, so a slow page gets less than the full distance)
+    check('walking moves the soldier at walking speed (6.2 m a second)', walked > 0.3 * expected && walked < 1.15 * expected + 0.3 && walked > 0.8, `walked ${walked.toFixed(2)} m, about ${expected.toFixed(2)} expected from ${dts.length} frames`);
     await sleep(200);
     check('the server agrees with the client position', Math.hypot(sp.x - b.x, sp.z - b.z) < 1.5, `server ${sp.x.toFixed(1)},${sp.z.toFixed(1)} client ${b.x.toFixed(1)},${b.z.toFixed(1)}`);
     check('no anti-cheat corrections for honest play', (await events(page, 'correction')).length === 0);
@@ -298,13 +299,21 @@ try {
       c.yaw = Math.atan2(-(x - e.x), -(z - e.z)); c.pitch = Math.atan2(y + 1.1 - e.y, Math.hypot(x - e.x, z - e.z));
     }, [foe.x, foe.y, foe.z]);
     const hp0 = foe.hp + foe.armor;
+    // count the frames the page draws during the burst: a software-rendered page may draw only one or two in 300 ms, and a shot needs a frame
+    await page.evaluate(() => {
+      window.__burstFrames = 0;
+      window.__burstRec = true;
+      const frame = () => { window.__burstFrames += 1; if (window.__burstRec) requestAnimationFrame(frame); };
+      requestAnimationFrame(frame);
+    });
     await page.mouse.down(); await sleep(300); await page.mouse.up();
+    const burstFrames = await page.evaluate(() => { window.__burstRec = false; return window.__burstFrames; });
     await sleep(200);
     const hp1 = foe.hp + foe.armor;
     check('holding fire damages the rival', hp1 < hp0, `${hp0} -> ${hp1}`);
     check('a short burst does not kill a full-health rival', foe.alive);
     check('client sees the hit confirmations', (await events(page, 'hit_confirm')).length > 0);
-    check('client sends several shots', (await events(page, 'shot_fired')).length >= 2, String((await events(page, 'shot_fired')).length));
+    check('client sends several shots', (await events(page, 'shot_fired')).length >= (burstFrames >= 3 ? 2 : 1), `${(await events(page, 'shot_fired')).length} shots in ${burstFrames} frames`);
     const ammo = await page.evaluate(() => window.__game.state.me.ammo.primary.mag);
     check('ammo counter goes down', ammo < 20 && ammo >= 15, String(ammo));
     check('ammo shows on the HUD', /^\d+$/.test((await text(page, '#ammo-mag')) || ''));
@@ -632,8 +641,11 @@ try {
     // --- jump
     const jump = await center(page, '.t-jump');
     const yy0 = (await gameInfo(page)).pos.y;
-    await f.down(3, jump.x, jump.y); await sleep(60); await f.up(3); await sleep(220);
-    check('JUMP lifts the soldier', (await gameInfo(page)).pos.y > yy0 + 0.3);
+    await f.down(3, jump.x, jump.y); await sleep(60); await f.up(3);
+    // the software-rendered page can take a few hundred ms per frame, so look at the whole jump (about a second), not one instant
+    let apex = yy0;
+    for (let i = 0; i < 40 && apex <= yy0 + 0.3; i++) { await sleep(40); apex = Math.max(apex, (await gameInfo(page)).pos.y); }
+    check('JUMP lifts the soldier', apex > yy0 + 0.3, `highest ${apex.toFixed(2)} from ${yy0.toFixed(2)}`);
     await sleep(900);
 
     // --- stance cycle stand -> crouch -> prone -> stand

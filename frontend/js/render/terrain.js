@@ -1,4 +1,4 @@
-// The ground: the playable sector and the land beyond the border.
+// The ground: the playable sector and the land beyond the border, out to the mountains on the horizon.
 // Heights come from shared/world.js - the same code the server uses for collisions - so what you see is exactly
 // what you stand on. The mesh lines pass through the edges of every flat cover-site pad (ground/lattice.js), so a
 // container or a sandbag wall on a pad stands on truly flat ground.
@@ -9,18 +9,16 @@
 import * as THREE from 'three';
 import { MAP_HALF_SIZE, PADS, getTerrainHeight } from '../shared/world.js';
 import { createPart } from './part.js';
-import { sectorLines, outerLines } from './ground/lattice.js';
+import { sectorLines } from './ground/lattice.js';
+import { RING_OVERLAP, farLines, farTerrainHeight } from './ground/far.js';
 import { buildGrid } from './ground/mesh.js';
-import { buildGroundMap } from './ground/groundmap.js';
+import { cachedGroundMap } from './ground/groundmap.js';
 import { bakeGroundTextures } from './ground/bake.js';
 import { createGroundMaterial } from './ground/material.js';
 import { MARK } from './ground/shader.js';
 import { dataTexture } from './proctex.js';
 
 const TIERS = { low: 0, medium: 1, high: 2 };
-const RING_HALF = 300;
-const RING_OVERLAP = 2;
-
 const hash = (x, z) => {
   const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
   return s - Math.floor(s);
@@ -42,7 +40,6 @@ export function terrainColor(y, x = 0, z = 0) {
 // The meshes never change, so their arrays are made once per page and shared by every match.
 const sectorCache = new Map();
 const ringCache = new Map();
-const mapCache = new Map();
 
 function sectorGrid(step) {
   if (!sectorCache.has(step)) {
@@ -52,26 +49,23 @@ function sectorGrid(step) {
   return sectorCache.get(step);
 }
 
-function ringGrid(firstStep) {
-  if (!ringCache.has(firstStep)) {
-    const lines = outerLines({ inner: MAP_HALF_SIZE, outer: RING_HALF, firstStep, overlap: RING_OVERLAP });
+/** The land beyond the border: fine cells next to the map, growing with the distance so the mountains keep a smooth outline. */
+function ringGrid(firstStep, growth = 1.06) {
+  const key = `${firstStep}/${growth}`;
+  if (!ringCache.has(key)) {
+    const lines = farLines({ firstStep, growth });
     const edge = MAP_HALF_SIZE - RING_OVERLAP;
-    ringCache.set(firstStep, buildGrid({
+    ringCache.set(key, buildGrid({
       xs: lines,
       zs: lines,
-      heightAt: getTerrainHeight,
+      heightAt: farTerrainHeight,
       // the cells that lie entirely under the playable sector are not drawn
       skipCell: (x0, x1, z0, z1) => x0 >= -edge - 1e-6 && x1 <= edge + 1e-6 && z0 >= -edge - 1e-6 && z1 <= edge + 1e-6,
       // under the sector's edge the land sits a metre lower, so it can never poke through
       dropY: (x, z) => (Math.max(Math.abs(x), Math.abs(z)) < MAP_HALF_SIZE - 1e-6 ? 1 : 0)
     }));
   }
-  return ringCache.get(firstStep);
-}
-
-function groundMap(size) {
-  if (!mapCache.has(size)) mapCache.set(size, buildGroundMap({ size }));
-  return mapCache.get(size);
+  return ringCache.get(key);
 }
 
 function geometryOf(grid) {
@@ -94,24 +88,26 @@ function addColors(geo) {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 }
 
-/** Returns { dispose() }. */
+/** Returns { painted, macro, dispose() }. `macro` is the ground's large-scale noise texture (null when the ground shader is not in use): the plants read it too. */
 export function buildTerrain({ scene, quality, renderer }) {
   const { track, add, dispose } = createPart(scene);
   const tier = TIERS[quality.name] ?? 1;
 
   const sectorGeo = track(geometryOf(sectorGrid(quality.terrainStep)));
-  const ringGeo = track(geometryOf(ringGrid(quality.ringStep)));
+  const ringGeo = track(geometryOf(ringGrid(quality.ringStep, quality.farGrowth)));
   const plain = track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.05 }));
 
   let nearMat = plain;
   let farMat = plain;
   let painted = false;
+  let macro = null;
   try {
     const baked = track(bakeGroundTextures(renderer, { tier, maxAnisotropy: quality.anisotropy ?? 4 }));
-    const map = groundMap(quality.groundMapSize ?? 512);
+    const map = cachedGroundMap(quality.groundMapSize ?? 512);
     const mapTexture = track(dataTexture(THREE, map.data, map.size, map.size, { srgb: false, wrap: false, anisotropy: 2 }));
     nearMat = track(createGroundMaterial({ tier, baked, map: { texture: mapTexture, size: map.size, half: map.half } }));
     farMat = track(createGroundMaterial({ tier, baked, far: true }));
+    macro = baked.macro;
     painted = true;
   } catch (err) {
     console.warn('terrain: the ground shader could not be set up, using plain colours', err);
@@ -148,6 +144,7 @@ export function buildTerrain({ scene, quality, renderer }) {
 
   return {
     painted,
+    get macro() { return fellBack ? null : macro; },
     dispose() {
       if (debug && painted) debug.onShaderError = previousHook;
       dispose();

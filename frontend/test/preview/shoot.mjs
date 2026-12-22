@@ -5,12 +5,14 @@
 //   node frontend/test/preview/shoot.mjs --out <dir> [--root <project root>] [--quality low|medium|high] [--size 960x540]
 //                  [--hud] [--stats] [--only <regex on spot names>] [--spots <spots.json>] [--primary <weaponId>] [--list]
 // --stats    also print draw calls, triangles, geometries, textures and shader programs of the last frame
+// --budget   with --stats: exit with an error if a spot costs more than the quality's budget (low 70k triangles / 110 draw calls, medium 140k / 170, high 320k / 280)
 //
 // --root     the project copy to shoot (default: this project); it needs frontend/ server/ backend/
 // --only     only the spots whose name matches the regex (e.g. --only 'site:mp_n|horizon')
 // --spots    JSON array of spots, replacing the default list. A spot:
 //   { "name": "x", "x": 0, "z": -90, "yaw": 3.14 | "look": [x, y, z], "pitch": 0, "view": "first"|"third",
 //     "actors": [{ "x": 0, "z": -70, "yaw": 0, "stance": "stand"|"crouch"|"prone", "team": "opfor"|"bharat" }] }
+//   "ads": true aims down the sights for the picture; "key": "2" presses a key first (switch weapon).
 //   y of the camera is the ground height plus eye height; `look` overrides yaw/pitch ("rel": true makes look y relative to the ground there).
 // Output: <out>/<name>.png and a short console report (page errors, shader errors, frame time).
 import fs from 'node:fs';
@@ -76,6 +78,7 @@ if (flag('list')) { console.log(spots.map((s) => s.name).join('\n')); process.ex
 // ---------------------------------------------------------------- run
 const h = await startHarness();
 let failed = 0;
+const overBudget = [];
 try {
   const page = await h.newPage({
     viewport: { width: VW, height: VH },
@@ -102,9 +105,13 @@ try {
   }), n);
 
   for (const s of spots) {
+    let created = false;
     for (let i = 0; i < (s.actors?.length ?? 0); i++) {
-      if (!actors[i]) { const b = h.bot({ name: `Dummy${i}`, roomId: room }); b.join(); actors[i] = b; }
+      if (!actors[i]) { const b = h.bot({ name: `Dummy${i}`, roomId: room }); b.join(); actors[i] = b; created = true; }
     }
+    if (created) for (let n = 0; n < 40 && actors.some((b) => !b.player); n++) await sleep(100); // wait until every dummy has joined
+    const missing = actors.map((b, i) => (b.player ? null : `Dummy${i}: ${JSON.stringify(b.events.slice(-2))}`)).filter(Boolean);
+    if (missing.length) { console.log('these dummies could not join (the room may be full):\n' + missing.join('\n')); process.exit(3); }
     const x = s.x, z = s.z;
     let yaw = s.yaw ?? 0, pitch = s.pitch ?? 0;
     if (s.look) {
@@ -123,17 +130,47 @@ try {
     await page.evaluate(([yw, pt, view]) => {
       const g = window.__game; g.controller.yaw = yw; g.controller.pitch = pt; g.view = view;
     }, [yaw, pitch, s.view ?? 'first']);
+    if (s.key) { await page.keyboard.press(s.key); await sleep(700); }
+    if (s.ads) { await page.mouse.down({ button: 'right' }); await sleep(450); }
     await sleep(150);
     const ms = await frames(4);
     const file = path.join(OUT, `${s.name}.png`);
     await page.screenshot({ path: file });
+    if (s.ads) await page.mouse.up({ button: 'right' });
     let stats = '';
     if (flag('stats')) {
       const i = await page.evaluate(() => { const r = window.__game?.renderer?.stage?.renderer?.info; return r ? { calls: r.render.calls, tris: r.render.triangles, pts: r.render.points, lines: r.render.lines, geos: r.memory.geometries, tex: r.memory.textures, prog: r.programs?.length ?? 0 } : null; });
       if (i) stats = `  calls ${i.calls} tris ${i.tris} geos ${i.geos} tex ${i.tex} programs ${i.prog}`;
+      if (i && flag('budget')) {
+        const budget = { low: { tris: 70000, calls: 110 }, medium: { tris: 140000, calls: 170 }, high: { tris: 320000, calls: 280 } }[QUALITY];
+        if (budget && (i.tris > budget.tris || i.calls > budget.calls)) {
+          failed = 1;
+          overBudget.push(`${s.name}: ${i.tris} triangles (budget ${budget.tris}), ${i.calls} draw calls (budget ${budget.calls})`);
+          stats += '  OVER BUDGET';
+        }
+      }
+      // what the ground cover (veg/index.js) takes of that, kind by kind: one more frame with a counter on every plant mesh
+      const v = await page.evaluate(() => {
+        const st = window.__game?.renderer?.stage;
+        if (!st?.scene || !st.camera) return null;
+        const tally = {};
+        const hooks = [];
+        st.scene.traverse((o) => {
+          if (!o.name?.startsWith('veg-')) return;
+          const kind = o.name.split('-')[1];
+          const old = o.onBeforeRender;
+          o.onBeforeRender = () => { const t = (tally[kind] ??= { calls: 0, tris: 0 }); t.calls++; t.tris += (o.count * o.geometry.index.count) / 3; };
+          hooks.push([o, old]);
+        });
+        st.renderer.render(st.scene, st.camera);
+        for (const [o, old] of hooks) o.onBeforeRender = old;
+        return tally;
+      });
+      if (v && Object.keys(v).length) stats += `\n      ground cover: ${Object.entries(v).map(([k, t]) => `${k} ${t.calls} calls ${Math.round(t.tris / 100) / 10}k`).join(', ')}`;
     }
     console.log(`${s.name.padEnd(28)} ${Math.round(ms)} ms/frame${stats}  -> ${file}`);
   }
+  if (overBudget.length) console.log(`OVER BUDGET (${overBudget.length}):\n${overBudget.join('\n')}`);
   const errs = [...new Set(page.log.errors)];
   if (errs.length) { failed = 1; console.log(`PAGE ERRORS (${errs.length}):\n${errs.slice(0, 12).join('\n').slice(0, 3000)}`); }
   const warn = [...new Set(page.log.console.filter((t) => /THREE|WebGL|shader|warn/i.test(t)))];

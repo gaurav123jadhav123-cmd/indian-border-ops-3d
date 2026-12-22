@@ -1,9 +1,11 @@
-// The battlefield, put together from three builders: sky.js (sky dome, sun, clouds), terrain.js (ground,
-// mountains, trees, rocks) and manmade.js (fence, bunkers, sandbag walls, containers, flags).
+// The battlefield, put together from four builders: sky.js (sky dome, sun, clouds), terrain.js (ground and the
+// mountains beyond it), veg/index.js (grass, shrubs, stones, boulders) and manmade.js (fence, bunkers, sandbag walls,
+// containers, flags).
 // Every builder returns { follow?(x, y, z), dispose() } and is guarded here: if one of them breaks, the
 // others still work and the game still starts.
 import { buildSky, SKY_HORIZON } from './sky.js';
 import { buildTerrain } from './terrain.js';
+import { buildVegetation } from './veg/index.js';
 import { buildManMade } from './manmade.js';
 
 export { SKY_HORIZON };
@@ -21,7 +23,8 @@ export function buildWorld({ scene, quality, renderer }) {
     }
   };
   const sky = build('sky', buildSky);
-  build('terrain', buildTerrain);
+  const terrain = build('terrain', buildTerrain);
+  build('ground cover', (args) => buildVegetation({ ...args, ground: terrain }));
   build('man-made things', buildManMade);
 
   return {

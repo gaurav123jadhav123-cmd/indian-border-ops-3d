@@ -17,13 +17,15 @@ import { Effects } from './effects.js';
 import { CameraRig } from './camera.js';
 import { ViewModel } from './weapons.js';
 import { AdaptiveScale, FpsMeter } from './quality.js';
+import { LOD_DEFAULT, chooseRigs } from './soldier/lod.js';
 
 const NAME_TAG_RANGE = 90;
 
 export function createRenderer({ canvas, doc = globalThis.document, quality, width, height, devicePixelRatio }) {
   const stage = createStage({ canvas, quality, width, height, devicePixelRatio });
   const world = buildWorld({ scene: stage.scene, quality, renderer: stage.renderer });
-  const factory = new SoldierFactory({ doc });
+  const soldierLod = quality.soldierLod ?? LOD_DEFAULT;
+  const factory = new SoldierFactory({ doc, detail: quality.soldierDetail ?? 1, anisotropy: quality.anisotropy, lod: soldierLod });
   const entities = new EntityRenderer({ scene: stage.scene });
   const effects = new Effects({ scene: stage.scene, maxFx: quality.maxFx });
   const rig = new CameraRig({ camera: stage.camera, effects });
@@ -32,9 +34,15 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
   const fpsMeter = new FpsMeter();
 
   // Compile every shader of the world now, while the match is loading, instead of one at a time the first time something comes
-  // into view (that shows up as a stutter, worst on phones). Soldiers and weapons are cheap and compile when they appear.
+  // into view (that shows up as a stutter, worst on phones).
+  // A soldier (uniform and weapon materials) is put into the scene for the moment so its shaders are compiled too.
   try {
+    factory.prepare();
+    const warm = factory.create('bharat', '', { nameTag: false });
+    stage.scene.add(warm.group);
     stage.renderer.compile(stage.scene, stage.camera);
+    stage.scene.remove(warm.group);
+    warm.dispose();
   } catch (err) {
     console.warn('render: shaders could not be compiled ahead of time', err);
   }
@@ -44,9 +52,22 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
   let selfTeam = null;
   const muzzle = new THREE.Vector3();
 
+  // what the camera sees, to pick which soldiers get the full models
+  const viewProjection = new THREE.Matrix4();
+  const frustum = new THREE.Frustum();
+  const bubble = new THREE.Sphere();
+  function updateFrustum() {
+    const cam = stage.camera;
+    cam.updateMatrixWorld();
+    viewProjection.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse.copy(cam.matrixWorld).invert());
+    frustum.setFromProjectionMatrix(viewProjection);
+  }
+
   function syncSoldiers(f) {
     const { state } = f;
     const seen = new Set();
+    const list = [];
+    updateFrustum();
     for (const entry of state.others()) {
       const data = entry.data;
       seen.add(data.id);
@@ -58,8 +79,16 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
         stage.scene.add(view.group);
         views.set(data.id, view);
       }
-      const near = Math.hypot(pose.x - rig.position.x, pose.z - rig.position.z) < NAME_TAG_RANGE;
-      view.apply(pose, data, { showTag: f.teamMode && data.team === f.myTeam && near });
+      const dist = Math.hypot(pose.x - rig.position.x, pose.y - rig.position.y, pose.z - rig.position.z);
+      bubble.center.set(pose.x, pose.y + 0.9, pose.z);
+      bubble.radius = 1.8;
+      list.push({ id: data.id, view, data, pose, dist, rig: view.lod < 2, visible: frustum.intersectsSphere(bubble) });
+    }
+    // only the nearest few soldiers in view get the full models, the others are the cheap one-piece soldiers
+    const detailed = chooseRigs(list.filter((e) => e.visible), soldierLod.rigs);
+    for (const e of list) {
+      const near = Math.hypot(e.pose.x - rig.position.x, e.pose.z - rig.position.z) < NAME_TAG_RANGE;
+      e.view.apply(e.pose, e.data, { showTag: f.teamMode && e.data.team === f.myTeam && near, now: f.now, dist: e.dist, rig: detailed.has(e.id) });
     }
     for (const [id, view] of views) {
       if (!seen.has(id)) {
@@ -83,7 +112,7 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
         stage.scene.add(selfView.group);
       }
       const me = state.myPublic();
-      selfView.apply(f.pose, { alive: true, stance: f.pose.stance, lean: f.pose.lean, prot: !!me?.prot }, { showTag: false });
+      selfView.apply(f.pose, { alive: true, stance: f.pose.stance, lean: f.pose.lean, sprint: f.pose.sprinting, prot: !!me?.prot, weapon: f.weapon?.id }, { showTag: false, now: f.now });
     } else if (selfView) {
       selfView.setVisible(false);
     }
@@ -103,6 +132,8 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
 
     /** Where the muzzle of the weapon in your hands is, in world coordinates (for tracers). */
     muzzleWorld() {
+      const m = viewModel.muzzleWorld(muzzle);
+      if (m) return { x: m.x, y: m.y, z: m.z };
       stage.camera.updateMatrixWorld();
       muzzle.set(0.22, -0.17, -0.85);
       stage.camera.localToWorld(muzzle);
@@ -128,7 +159,7 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
       entities.update(dt);
       effects.update(dt);
 
-      if (f.weapon) viewModel.setWeapon(f.weapon.id, f.weapon.color);
+      if (f.weapon) viewModel.setWeapon(f.weapon.id);
       else viewModel.setWeapon(null);
       const scoped = !!(f.weapon && f.pose.ads && f.weapon.adsFov <= 26 && f.view === 'first');
       viewModel.update(dt, {

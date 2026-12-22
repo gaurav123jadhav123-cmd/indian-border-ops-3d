@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AdaptiveScale, FpsMeter, QUALITY_PRESETS, pickAuto, resolveQuality } from '../../js/render/quality.js';
+import { FAR_HALF } from '../../js/render/ground/far.js';
+import { MAP_HALF_SIZE } from '../../js/shared/world.js';
 
 test('presets get heavier from low to high', () => {
   const { low, medium, high } = QUALITY_PRESETS;
@@ -8,6 +10,8 @@ test('presets get heavier from low to high', () => {
   // the ground mesh gets finer (a smaller largest cell) and the ground textures sharper from low to high
   assert.ok(low.terrainStep > medium.terrainStep && medium.terrainStep > high.terrainStep);
   assert.ok(low.anisotropy <= medium.anisotropy && medium.anisotropy <= high.anisotropy);
+  // the land beyond the border gets finer cells (a smaller growth from one cell to the next) on the better tiers
+  assert.ok(low.farGrowth > medium.farGrowth && medium.farGrowth > high.farGrowth);
   assert.ok(low.groundMapSize <= medium.groundMapSize && medium.groundMapSize <= high.groundMapSize);
   assert.ok(low.maxFx < medium.maxFx && medium.maxFx < high.maxFx);
   assert.equal(low.shadows, false);
@@ -16,6 +20,9 @@ test('presets get heavier from low to high', () => {
   for (const p of Object.values(QUALITY_PRESETS)) {
     assert.ok(p.far > 200 && p.skyRadius < p.far + 200, p.name); // the sky dome must fit inside the far plane (plus margin)
     assert.ok(p.terrainStep > 1 && p.terrainStep < 8 && p.ringStep >= p.terrainStep, p.name);
+    assert.ok(p.farGrowth > 1.01 && p.farGrowth < 1.12, p.name);
+    // the camera sees every corner of the far land (the mountains out to the rim), however far across the map it stands
+    assert.ok(p.far >= Math.hypot(FAR_HALF + MAP_HALF_SIZE, FAR_HALF + MAP_HALF_SIZE), `${p.name}: far plane ${p.far}`);
     assert.ok([256, 512, 1024].includes(p.groundMapSize), p.name);
   }
 });
@@ -29,6 +36,9 @@ test('every preset carries the light and sky settings, and the heavier tiers get
     // haze: far things must have faded away completely at the far plane (FogExp2: 1 - exp(-(density * distance)^2))
     const fogAtFar = 1 - Math.exp(-((p.fogDensity * p.far) ** 2));
     assert.ok(fogAtFar > 0.95, `${p.name}: ${Math.round(fogAtFar * 100)}% fog at the far plane`);
+    // the outer rim of the far land is lost in the haze too, so it shows no edge against the sky
+    const fogAtRim = 1 - Math.exp(-((p.fogDensity * FAR_HALF) ** 2));
+    assert.ok(fogAtRim > 0.95, `${p.name}: ${Math.round(fogAtRim * 100)}% fog at the rim of the far land`);
     // but the playable square (140 m) stays clear enough to read
     const fogAtEdge = 1 - Math.exp(-((p.fogDensity * 140) ** 2));
     assert.ok(fogAtEdge < 0.3, `${p.name}: ${Math.round(fogAtEdge * 100)}% fog at the edge of the map`);

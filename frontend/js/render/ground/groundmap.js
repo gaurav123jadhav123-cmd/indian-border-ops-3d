@@ -185,3 +185,10 @@ export function sampleGroundMap(map, x, z) {
   }
   return { worn: out[0], road: out[1], lane: out[2] * LANE_MAX, stain: out[3] };
 }
+
+const mapCache = new Map();
+/** The map of the whole battlefield, made once per page and size and shared (the ground paints from it, the plants keep off the roads by it). */
+export function cachedGroundMap(size) {
+  if (!mapCache.has(size)) mapCache.set(size, buildGroundMap({ size }));
+  return mapCache.get(size);
+}

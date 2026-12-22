@@ -1,13 +1,15 @@
 // The ground material: three.js's standard material with the surface swapped for the ground shader (shader.js).
 import * as THREE from 'three';
 import * as S from './shader.js';
+import { SUN_DIR } from '../env/sun.js';
 
 /** Where in the standard shader each piece goes. A change in three.js that moves one of them must fail loudly, not silently. */
 const FRAGMENT_SPLICES = [
   ['#include <map_fragment>', S.FRAGMENT_SURFACE],
   ['#include <roughnessmap_fragment>', S.FRAGMENT_ROUGHNESS],
   ['#include <normal_fragment_maps>', S.FRAGMENT_NORMAL],
-  ['#include <aomap_fragment>', S.FRAGMENT_OCCLUSION]
+  ['#include <aomap_fragment>', S.FRAGMENT_OCCLUSION],
+  ['#include <fog_fragment>', S.FRAGMENT_FOG]
 ];
 
 /** Throws if the standard shader no longer has the places we splice into (checked once, when the material is made). */
@@ -42,7 +44,7 @@ export function createGroundMaterial({ tier, baked, map = null, far = false }) {
     tMacro: { value: baked.macro },
     uTile: { value: new THREE.Vector4(1 / t.earth, 1 / t.rock, 1 / t.snow, 1 / t.ice) },
     uTileGravel: { value: t.gravel ? 1 / t.gravel : 1 },
-    uBands: { value: new THREE.Vector4(9.0, 12.0, -2.4, -1.3) }
+    uBands: { value: new THREE.Vector4(...S.BANDS) }
   };
   const useRelief = !far;
   if (tier >= 1 && useRelief) {
@@ -54,6 +56,10 @@ export function createGroundMaterial({ tier, baked, map = null, far = false }) {
     u.nGravel = { value: baked.relief.gravel };
     u.nSnow = { value: baked.relief.snow };
     u.nIce = { value: baked.relief.ice };
+  }
+  if (far) {
+    const along = Math.hypot(SUN_DIR[0], SUN_DIR[2]) || 1;
+    u.uSunXZ = { value: new THREE.Vector2(SUN_DIR[0] / along, SUN_DIR[2] / along) };
   }
   if (!far && map) {
     u.tMap = { value: map.texture };

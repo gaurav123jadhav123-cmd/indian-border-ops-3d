@@ -7,6 +7,9 @@
 
 export const MARK = 'BOP_GROUND';
 
+/** The snow line (from, to) and the ice line (from, to) of the playable ground, metres above sea level. The plants read the same numbers. */
+export const BANDS = Object.freeze([9.0, 12.0, -2.4, -1.3]);
+
 export const VERTEX_PARS = /* glsl */ `
 varying vec3 vGPos;
 varying vec3 vGNrm;
@@ -43,6 +46,9 @@ uniform sampler2D nIce;
 uniform vec4 uTile;       // 1 / tile size in metres: earth, rock, snow, ice
 uniform float uTileGravel;
 uniform vec4 uBands;      // snow line (from, to) and ice line (from, to), metres above sea level
+#ifdef GROUND_FAR
+uniform vec2 uSunXZ;      // where the sun is, on the ground plane (unit): slopes that face it lose their snow first
+#endif
 
 const mat2 RT_EARTH = mat2(0.866, 0.5, -0.5, 0.866);
 const mat2 RT_SNOW = mat2(0.966, 0.259, -0.259, 0.966);
@@ -64,6 +70,23 @@ void groundSurface(out vec3 albedo, out float rough, out vec3 normalW, out float
   float mid = mB.g;
   float scrub = mA.b;
   float speck = mB.a;
+
+  // --- the land beyond the border: how far out, huge colour patches, and ribs and gullies down the steep faces ------
+  float away = 0.0;
+  vec4 mC = vec4(0.5);
+  float flute = 0.5;
+  float couloir = 0.5;
+  float steepF = 0.0;
+#ifdef GROUND_FAR
+  away = smoothstep(10.0, 260.0, length(max(abs(xz) - 140.0, 0.0)));
+  mC = texture2D(tMacro, xz * 0.0029 + vec2(0.71, 0.13));
+  // the same noise read in the plane of the face and stretched upright: fine ribs, and bigger couloirs, running down the slope
+  float sideX = N.x * N.x / max(N.x * N.x + N.z * N.z, 1e-4);
+  flute = mix(texture2D(tMacro, vec2(xz.x * 0.0083 + 0.37, vGPos.y * 0.00067)).a, texture2D(tMacro, vec2(xz.y * 0.0083, vGPos.y * 0.00067)).a, sideX);
+  couloir = mix(texture2D(tMacro, vec2(xz.x * 0.0025 + 0.21, vGPos.y * 0.0008)).g, texture2D(tMacro, vec2(xz.y * 0.0025, vGPos.y * 0.0008)).g, sideX);
+  steepF = smoothstep(0.18, 0.5, tanS) * away;
+  tanS += ((flute - 0.5) * 0.34 + (couloir - 0.5) * 0.24) * steepF;
+#endif
 
   // --- worn ground: roads, tracks, bare patches (inside the playable sector only) ----------------
   float worn = 0.0;
@@ -97,11 +120,26 @@ void groundSurface(out vec3 albedo, out float rough, out vec3 normalW, out float
 
   // altitude as the surface "feels" it: hills and valleys wander by a couple of metres
   float hf = vGPos.y + (big - 0.5) * 3.4 + (mid - 0.5) * 1.2;
+  hf += ((flute - 0.5) * 10.0 + (couloir - 0.5) * 16.0) * steepF; // snow reaches down the gullies and stops short on the ribs
 
   // --- which surface where -----------------------------------------------------------------------
   float wIce = (1.0 - smoothstep(uBands.z, uBands.w, hf)) * (1.0 - smoothstep(0.16, 0.34, tanS));
   wIce *= 1.0 - 0.9 * road;
-  float wSnow = smoothstep(uBands.x, uBands.y, hf) * (1.0 - smoothstep(0.30, 0.55, tanS + (mid - 0.5) * 0.14));
+  float snowFrom = uBands.x;
+  float snowTo = uBands.y;
+  float snowSlopeLo = 0.30;
+  float snowSlopeHi = 0.55;
+#ifdef GROUND_FAR
+  // Beyond the border the land climbs to the mountains and the snow line climbs with it, wandering with the very large noise.
+  // Slopes that face the sun lose their snow sooner, the shaded ones keep it, and a steep face holds snow better up here.
+  float facing = dot(N.xz, uSunXZ) / max(length(N.xz), 0.05);
+  float steepFace = smoothstep(0.08, 0.35, tanS);
+  snowFrom += away * (74.0 + (mC.r - 0.5) * 46.0 + facing * steepFace * 28.0);
+  snowTo = snowFrom + 3.0 + away * 34.0;
+  snowSlopeLo = mix(0.30, 0.42, away);
+  snowSlopeHi = mix(0.55, 0.90, away);
+#endif
+  float wSnow = smoothstep(snowFrom, snowTo, hf) * (1.0 - smoothstep(snowSlopeLo, snowSlopeHi, tanS + (mid - 0.5) * 0.14));
   wSnow *= 1.0 - 0.92 * worn;
   float wRock = smoothstep(0.27, 0.46, tanS + (big - 0.5) * 0.14);
   wRock = max(wRock, smoothstep(4.0, 9.0, hf) * smoothstep(0.12, 0.30, tanS) * 0.8);
@@ -159,6 +197,12 @@ void groundSurface(out vec3 albedo, out float rough, out vec3 normalW, out float
   // --- colour: blotches, scrub, roads, ruts, stains ---------------------------------------------------
   col *= 0.80 + 0.40 * big;
   col *= 0.94 + 0.12 * speck;
+#ifdef GROUND_FAR
+  // huge patches of different rock - rust, slate, buff - so a whole mountain is not one colour
+  col *= mix(vec3(1.0), mix(vec3(1.10, 0.97, 0.82), vec3(0.88, 0.95, 1.06), mC.g), away * 0.55);
+  col *= 1.0 + (mC.b - 0.5) * 0.5 * away;
+  col *= 1.0 + ((flute - 0.5) * 0.9 + (couloir - 0.5) * 0.5) * steepF;
+#endif
   float scrubK = scrub * (1.0 - smoothstep(4.0, 9.0, hf)) * (1.0 - smoothstep(0.12, 0.3, tanS)) * (1.0 - worn) * bE;
   col = mix(col, col * vec3(0.80, 0.93, 0.55), scrubK * 0.55);
   // trampled ground: paler, greyer, smoother (dust packed down)
@@ -213,10 +257,10 @@ void groundSurface(out vec3 albedo, out float rough, out vec3 normalW, out float
 #if GROUND_TIER >= 1 && !defined(GROUND_FAR)
   // a wheel rut is a trough: the surface leans toward its middle. Which way is "away from the road" comes from the map
   // (the direction in which the distance grows), how much from the rut's cross-section.
-  vec2 away = vec2(texture2D(tMap, muv + vec2(uMapXf.w, 0.0)).b, texture2D(tMap, muv + vec2(0.0, uMapXf.w)).b) - vec2(gm.b);
-  away /= max(length(away), 1e-3);
+  vec2 awayDir = vec2(texture2D(tMap, muv + vec2(uMapXf.w, 0.0)).b, texture2D(tMap, muv + vec2(0.0, uMapXf.w)).b) - vec2(gm.b);
+  awayDir /= max(length(awayDir), 1e-3);
   float slope = 2.0 * acrossRut / 0.17 * 0.05 * exp(-acrossRut * acrossRut) * rutGate; // d(height)/d(lane): 5 cm deep
-  lean -= away * slope * 0.9;
+  lean -= awayDir * slope * 0.9;
 #endif
   rough = rE * bE + rG * bG + rR * bR + rS * bS + rI * bI;
   rough = mix(rough, 0.55, ruts * 0.5 * bare); // polished by the tyres
@@ -254,4 +298,17 @@ normal = normalize((viewMatrix * vec4(gNormalW, 0.0)).xyz);
 export const FRAGMENT_OCCLUSION = /* glsl */ `
 reflectedLight.indirectDiffuse *= gCavity;
 reflectedLight.directDiffuse *= mix(1.0, gCavity, 0.45);
+`;
+
+/** Replaces #include <fog_fragment>: the same exponential haze as three.js's, a little thinner higher up (peaks stand out of it). */
+export const FRAGMENT_FOG = /* glsl */ `
+#ifdef USE_FOG
+  #ifdef FOG_EXP2
+    float hazeThin = mix(1.0, 0.55, smoothstep(25.0, 250.0, vGPos.y));
+    float fogFactor = 1.0 - exp(-fogDensity * fogDensity * vFogDepth * vFogDepth * hazeThin);
+  #else
+    float fogFactor = smoothstep(fogNear, fogFar, vFogDepth);
+  #endif
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
+#endif
 `;
