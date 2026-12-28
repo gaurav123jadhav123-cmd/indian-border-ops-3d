@@ -14,6 +14,8 @@ import { GameState } from './state.js';
 import { PlayerController, DroneControl, PITCH_LIMIT } from './controller.js';
 import { InputManager } from './input.js';
 
+const sub3 = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+
 const SEND_MS = 50;        // movement and drone sticks go out 20 times a second
 const HUD_MS = 66;         // the numbers on screen refresh about 15 times a second
 const MAX_DT = 0.1;        // a long pause (tab in background) must not teleport anybody
@@ -461,18 +463,20 @@ export class Game {
       const snd = this.spatial(o.x, o.z);
       if (snd) this.sfx(weaponSound(weapon), snd);
     }
-    if (p.kind === 'bullet' && p.end) {
-      if (!mine && o) {
-        // start the tracer a little in front of the shooter so it does not come out of their face
-        const dx = p.end.x - o.x;
-        const dy = p.end.y - o.y;
-        const dz = p.end.z - o.z;
-        const len = Math.hypot(dx, dy, dz) || 1;
-        const k = Math.min(1, 0.9 / len);
-        fx.tracer({ x: o.x + dx * k, y: o.y - 0.12 + dy * k, z: o.z + dz * k }, p.end);
+    // the flash and the tracer start at the muzzle of the soldier you see (his weapon is drawn a moment behind the server's position);
+    // your own come from localShotFeedback, the instant you pull the trigger
+    if (o && !mine && (p.kind === 'bullet' || p.kind === 'rocket')) {
+      const aim = p.kind === 'bullet' && p.end ? sub3(p.end, o) : p.dir ?? null;
+      const len = aim ? Math.hypot(aim.x, aim.y, aim.z) : 0;
+      if (len > 0.001) {
+        const dir = { x: aim.x / len, y: aim.y / len, z: aim.z / len };
+        const m = this.renderer.muzzleOf(p.shooterId);
+        const from = m ?? { x: o.x + dir.x * 0.9, y: o.y - 0.12 + dir.y * 0.9, z: o.z + dir.z * 0.9 };
+        fx.muzzleFlash(from, dir, weapon);
+        if (p.kind === 'bullet' && p.end) fx.tracer(from, p.end, weapon);
       }
-      if (p.hit && p.hit !== 'none') fx.impact(p.end, p.hit);
     }
+    if (p.kind === 'bullet' && p.end && p.hit && p.hit !== 'none') fx.impact(p.end, p.hit, { origin: o, weapon });
   }
 
   onExplosion(p) {
@@ -766,24 +770,33 @@ export class Game {
   /** What you see, hear and feel the instant you pull the trigger (the server confirms later). */
   localShotFeedback(weapon, dir) {
     const c = this.controller;
+    const fx = this.renderer.effects;
     this.sfx(weaponSound(weapon), { volume: weapon.category === 'launcher' ? 1 : 0.85 });
-    this.renderer.fire(weapon.recoil);
+    this.renderer.fire(weapon.recoil, weapon);
     this.kick = Math.min(KICK_MAX, this.kick + weapon.recoil * (c.ads ? 0.7 : 1.4));
 
+    const eye = getEyePosition(c);
+    const first = this.view === 'first';
+    // where the shot leaves: the muzzle of the weapon in your hands, or in third person the muzzle of your own soldier
+    const from = (first ? this.renderer.muzzleWorld() : this.renderer.muzzleOf(null))
+      ?? { x: eye.x + dir.x * 0.7, y: eye.y - 0.15 + dir.y * 0.7, z: eye.z + dir.z * 0.7 };
+    // in first person the flash itself sits on the weapon in your hands; the effects add the gun smoke and the blast of dust
+    fx.muzzleFlash(from, dir, weapon, null, first);
+
     if (weapon.category === 'launcher') {
-      this.renderer.effects.shake(0.25);
+      fx.shake(0.25);
       this.vibrate(30);
       return;
     }
     this.vibrate(6);
-    const eye = getEyePosition(c);
+    if (first && weapon.category !== 'sniper') { // the spent case flies out of the port (a bolt action keeps it until the bolt is worked)
+      const e = this.renderer.ejection();
+      if (e) fx.casing(e.pos, e.dir, weapon.category === 'sidearm' ? 2.4 : 3);
+    }
     const hit = raycastWorld(eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, weapon.range);
     const dist = hit ? hit.dist : Math.min(weapon.range, 160);
     const end = { x: eye.x + dir.x * dist, y: eye.y + dir.y * dist, z: eye.z + dir.z * dist };
-    const origin = this.view === 'first'
-      ? this.renderer.muzzleWorld()
-      : { x: eye.x + dir.x * 0.7, y: eye.y - 0.15 + dir.y * 0.7, z: eye.z + dir.z * 0.7 };
-    this.renderer.effects.tracer(origin, end);
+    fx.tracer(from, end, weapon);
   }
 
   /**

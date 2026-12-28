@@ -370,6 +370,17 @@ export class SoldierView {
     this.applyWeapon();
   }
 
+  /** Where the muzzle of his weapon is in the world (for the flash and the tracer), or null when it is not drawn in detail. */
+  muzzleWorld(out = new THREE.Vector3()) {
+    if (this.limp || this.lod >= 2 || !this.group.visible) return null;
+    const entry = this.factory.gunFor(this.weaponId, 0);
+    if (!entry) return null;
+    this.group.updateMatrixWorld(true);
+    const m = entry.meta.muzzle;
+    out.set(m[0], m[1], m[2]);
+    return this.gun.localToWorld(out);
+  }
+
   /** The soldier dies: the arms go limp and the weapon leaves the hands (it falls to the ground beside him, see restGun). */
   dropWeapon() {
     if (this.limp) return;

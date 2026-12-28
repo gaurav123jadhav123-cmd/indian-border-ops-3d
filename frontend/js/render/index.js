@@ -26,10 +26,10 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
   const world = buildWorld({ scene: stage.scene, quality, renderer: stage.renderer });
   const soldierLod = quality.soldierLod ?? LOD_DEFAULT;
   const factory = new SoldierFactory({ doc, detail: quality.soldierDetail ?? 1, anisotropy: quality.anisotropy, lod: soldierLod });
-  const entities = new EntityRenderer({ scene: stage.scene });
-  const effects = new Effects({ scene: stage.scene, maxFx: quality.maxFx });
+  const effects = new Effects({ scene: stage.scene, camera: stage.camera, renderer: stage.renderer, quality, maxFx: quality.maxFx });
+  const entities = new EntityRenderer({ scene: stage.scene, effects });
   const rig = new CameraRig({ camera: stage.camera, effects });
-  const viewModel = new ViewModel({ camera: stage.camera });
+  const viewModel = new ViewModel({ camera: stage.camera, effects });
   const adaptive = new AdaptiveScale();
   const fpsMeter = new FpsMeter();
 
@@ -51,6 +51,7 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
   let selfView = null;
   let selfTeam = null;
   const muzzle = new THREE.Vector3();
+  const eject = { pos: new THREE.Vector3(), dir: new THREE.Vector3() };
 
   // what the camera sees, to pick which soldiers get the full models
   const viewProjection = new THREE.Matrix4();
@@ -143,9 +144,25 @@ export function createRenderer({ canvas, doc = globalThis.document, quality, wid
     /** Camera position of the last frame. */
     cameraPosition: () => rig.position,
 
+    /**
+     * Where the muzzle of a soldier's weapon is: the soldier of player `id`, or yourself in third person when `id` is null.
+     * { x, y, z }, or null when there is no detailed model to ask (far soldiers, the dead).
+     */
+    muzzleOf(id) {
+      const view = id == null ? selfView : views.get(id);
+      const m = view?.muzzleWorld(muzzle);
+      return m ? { x: m.x, y: m.y, z: m.z } : null;
+    },
+
+    /** The ejection port of the weapon in your hands and the way spent casings leave it: { pos, dir } (world), or null. */
+    ejection() {
+      const e = viewModel.ejectWorld(eject.pos, eject.dir);
+      return e ? { pos: { x: e.pos.x, y: e.pos.y, z: e.pos.z }, dir: { x: e.dir.x, y: e.dir.y, z: e.dir.z } } : null;
+    },
+
     /** A shot fired by you: flash and kick on the weapon model. */
-    fire(recoil) {
-      viewModel.fire(recoil);
+    fire(recoil, weapon = null) {
+      viewModel.fire(recoil, weapon);
     },
 
     render(f, dtSec) {

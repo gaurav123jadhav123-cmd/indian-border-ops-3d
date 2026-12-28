@@ -5,6 +5,8 @@ export const QUALITY_PRESETS = Object.freeze({
   low: Object.freeze({
     name: 'low', pixelRatio: 1, antialias: false, shadows: false, shadowMapSize: 0,
     terrainStep: 5.5, ringStep: 8, farGrowth: 1.06, anisotropy: 2, groundMapSize: 512, fogDensity: 0.0023, far: 1600, skyRadius: 400, maxFx: 28, nameTags: true,
+    // effects (render/effects.js): particles alive at once, bullet holes and scorch marks kept, how much of everything an effect makes
+    fx: Object.freeze({ particles: 170, decals: 24, density: 0.55 }),
     exposure: 1.1, envMap: false, clouds: 1, soldierDetail: 0,
     // soldiers: full model up to `near` metres, a simpler one up to `far`, then one mesh; at most `rigs` soldiers in view get the full models
     soldierLod: Object.freeze({ near: 24, far: 24, rigs: 3 })
@@ -12,12 +14,14 @@ export const QUALITY_PRESETS = Object.freeze({
   medium: Object.freeze({
     name: 'medium', pixelRatio: 1.5, antialias: false, shadows: true, shadowMapSize: 1024,
     terrainStep: 3.6, ringStep: 6, farGrowth: 1.05, anisotropy: 4, groundMapSize: 512, fogDensity: 0.0021, far: 1600, skyRadius: 500, maxFx: 48, nameTags: true,
+    fx: Object.freeze({ particles: 340, decals: 56, density: 0.8 }),
     exposure: 1.0, envMap: true, clouds: 2, soldierDetail: 1,
     soldierLod: Object.freeze({ near: 28, far: 60, rigs: 5 })
   }),
   high: Object.freeze({
     name: 'high', pixelRatio: 2, antialias: true, shadows: true, shadowMapSize: 2048,
     terrainStep: 2.4, ringStep: 5, farGrowth: 1.04, anisotropy: 8, groundMapSize: 1024, fogDensity: 0.0020, far: 1600, skyRadius: 550, maxFx: 80, nameTags: true,
+    fx: Object.freeze({ particles: 640, decals: 140, density: 1 }),
     exposure: 1.0, envMap: true, clouds: 2, soldierDetail: 2,
     soldierLod: Object.freeze({ near: 38, far: 100, rigs: 8 })
   })

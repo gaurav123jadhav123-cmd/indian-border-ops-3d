@@ -27,8 +27,9 @@ function syncMap(map, list, create, update, destroy) {
 }
 
 export class EntityRenderer {
-  constructor({ scene }) {
+  constructor({ scene, effects = null }) {
     this.scene = scene;
+    this.effects = effects; // smoke trails of rockets and missiles, the smoke of landed crates
     this.time = 0;
     this.crates = new Map();
     this.drones = new Map();
@@ -181,6 +182,7 @@ export class EntityRenderer {
       e.group.position.set(c.x, c.y, c.z);
       e.chute.visible = !c.landed;
       e.beacon.visible = !!c.landed;
+      e.landed = !!c.landed;
     }, (e) => this.remove(e));
 
     syncMap(this.drones, state.drones, (d) => this.makeDrone(d.mode), (e, d) => {
@@ -234,6 +236,13 @@ export class EntityRenderer {
     }
     const pulse = 0.3 + 0.2 * Math.sin(this.time * 4);
     this.mat.beacon.opacity = clamp01(pulse);
+
+    const fx = this.effects;
+    if (fx) {
+      for (const [id, e] of this.rockets) fx.trail(`r${id}`, 'rocket', e.group.position.x, e.group.position.y, e.group.position.z);
+      for (const [id, e] of this.missiles) fx.trail(`m${id}`, 'missile', e.group.position.x, e.group.position.y + 1.6, e.group.position.z);
+      for (const [id, e] of this.crates) if (e.landed) fx.flare(`c${id}`, e.group.position.x, e.group.position.y + 1.5, e.group.position.z);
+    }
   }
 
   dispose() {

@@ -14,9 +14,14 @@ const HIP_BY_ID = {
 };
 const FALLBACK_MUZZLE = { x: 0.22, y: -0.17, z: -0.85 };
 
+// how big the flash on the weapon in your hands is, by weapon category
+const FLASH_SCALE = { sidearm: 0.75, smg: 0.85, assault: 1, lmg: 1.25, sniper: 1.5, launcher: 2.4 };
+
 export class ViewModel {
-  constructor({ camera }) {
+  constructor({ camera, effects = null }) {
     this.camera = camera;
+    this.effects = effects;
+    this.flashCtl = null;
     this.holder = new THREE.Group(); // moves/rotates for the animations
     camera.add(this.holder);
     this.model = null;
@@ -54,6 +59,12 @@ export class ViewModel {
 
   /** A muzzle flash: a hot core and a star of spikes, additive, at the muzzle. Hidden until a shot. */
   buildFlash() {
+    if (this.effects) { // the flash of the effects system: pictures from its sheet, glowing, with two flames along the barrel
+      this.flashCtl = this.effects.createFlash(this.own);
+      const m = this.meta?.muzzle ?? [0, 0, -0.6];
+      this.flashCtl.group.position.set(m[0], m[1], m[2]);
+      return this.flashCtl.group;
+    }
     const group = new THREE.Group();
     group.name = 'muzzleFlash';
     const own = (o) => { this.own.push(o); return o; };
@@ -85,13 +96,26 @@ export class ViewModel {
     this.hands = null;
     this.meta = null;
     this.flash = null;
+    this.flashCtl = null;
     this.weaponId = null;
   }
 
   /** One shot: flash and kick back. */
-  fire(recoil = 0.02) {
+  fire(recoil = 0.02, weapon = null) {
     this.kick = Math.min(1, this.kick + 0.22 + recoil * 5);
-    this.flashLeft = 0.05;
+    this.flashLeft = 0.055;
+    if (this.flashCtl) this.flashCtl.flash((FLASH_SCALE[weapon?.category] ?? 1) * (0.85 + Math.random() * 0.3), Math.random() * Math.PI * 2);
+  }
+
+  /** Where spent casings leave the weapon: the ejection port (world position) and the way they fly (unit vector), or null. */
+  ejectWorld(pos = new THREE.Vector3(), dir = new THREE.Vector3()) {
+    if (!this.model || !this.meta) return null;
+    this.camera.updateMatrixWorld(true);
+    const e = this.meta.eject ?? [0.03, 0.02, 0];
+    pos.set(e[0], e[1], e[2]);
+    this.model.localToWorld(pos);
+    dir.set(0.85, 0.5, 0.3).transformDirection(this.model.matrixWorld); // out of the right side, up and a little back
+    return { pos, dir };
   }
 
   /** Where the muzzle is in world coordinates (for tracers), or null without a model. */
@@ -113,11 +137,11 @@ export class ViewModel {
     this.sprint += ((s.sprinting && !s.ads ? 1 : 0) - this.sprint) * k(9);
     this.equip = Math.min(1, this.equip + dt * 4.5);
     this.kick = Math.max(0, this.kick - dt * 8);
-    this.flashLeft = Math.max(0, this.flashLeft - dt);
+    this.flashLeft = Math.max(0, this.flashLeft - dt * (this.effects?.timeScale ?? 1)); // (the pictures freeze the effects, and the flash with them)
 
     if (this.flash) {
       this.flash.visible = this.flashLeft > 0;
-      if (this.flash.visible) {
+      if (this.flash.visible && !this.flashCtl) { // the plain flash (no effects system): it flickers
         this.flash.scale.setScalar(0.7 + Math.random() * 0.7);
         this.flash.rotation.z = Math.random() * Math.PI;
       }

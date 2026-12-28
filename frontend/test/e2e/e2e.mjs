@@ -296,18 +296,32 @@ try {
     await page.evaluate(([x, y, z]) => {
       const g = window.__game; const c = g.controller;
       const e = { x: c.x, y: c.y + 1.62, z: c.z };
-      c.yaw = Math.atan2(-(x - e.x), -(z - e.z)); c.pitch = Math.atan2(y + 1.1 - e.y, Math.hypot(x - e.x, z - e.z));
+      c.yaw = Math.atan2(-(x - e.x), -(z - e.z)); c.pitch = Math.atan2(y + 0.8 - e.y, Math.hypot(x - e.x, z - e.z));
     }, [foe.x, foe.y, foe.z]);
+    // (aimed at the belly, and the rival gets spare armour: how many frames a slow page draws while the button is held is not in the test's
+    // hands, and one lucky headshot must not end the burst)
+    foe.armor += 100;
     const hp0 = foe.hp + foe.armor;
-    // count the frames the page draws during the burst: a software-rendered page may draw only one or two in 300 ms, and a shot needs a frame
+    // A shot needs a frame, and a software-rendered page may draw only one or two in 300 ms. So count the frames the page draws while the
+    // button is held (the count starts after the press: a frame drawn before it never sees the button), and keep holding until the page
+    // has drawn at least one (at most four seconds), so the check below does not depend on how fast this computer draws.
     await page.evaluate(() => {
       window.__burstFrames = 0;
       window.__burstRec = true;
       const frame = () => { window.__burstFrames += 1; if (window.__burstRec) requestAnimationFrame(frame); };
       requestAnimationFrame(frame);
     });
-    await page.mouse.down(); await sleep(300); await page.mouse.up();
-    const burstFrames = await page.evaluate(() => { window.__burstRec = false; return window.__burstFrames; });
+    await page.mouse.down();
+    await page.evaluate(() => { window.__burstFrames = 0; });
+    const pressedAt = Date.now();
+    await sleep(300);
+    let burstFrames = await page.evaluate(() => window.__burstFrames);
+    while (burstFrames < 1 && Date.now() - pressedAt < 4000) {
+      await sleep(30);
+      burstFrames = await page.evaluate(() => window.__burstFrames);
+    }
+    await page.mouse.up();
+    await page.evaluate(() => { window.__burstRec = false; });
     await sleep(200);
     const hp1 = foe.hp + foe.armor;
     check('holding fire damages the rival', hp1 < hp0, `${hp0} -> ${hp1}`);
@@ -329,7 +343,8 @@ try {
     check('damage event reaches the browser', (await events(page, 'damage_taken')).length > 0);
     check('red arrow shows where it came from', (await page.evaluate(() => document.querySelectorAll('#dmg-arrows .dmg-arrow').length)) > 0);
 
-    // kill the hero
+    // kill the hero (the countdown starts now, not when this slow page has drawn the death screen)
+    const diedAt = Date.now();
     room.dealDamage(foe, hero, 9999, { weapon: 'sig716', headshot: true, src: { x: foe.x, z: foe.z }, now: room.clock() });
     await until(async () => visible(page, '#respawn-overlay'));
     check('death screen appears', await visible(page, '#respawn-overlay'));
@@ -337,7 +352,6 @@ try {
     check('death screen names the killer', /Rival/.test((await text(page, '#death-by')) || ''), await text(page, '#death-by'));
     check('kill feed shows the kill', /Rival/.test((await text(page, '#kill-feed')) || ''));
     check('controls are off while dead', (await page.evaluate(() => window.__game.dead)) === true);
-    const diedAt = Date.now();
     await until(async () => !(await visible(page, '#respawn-overlay')), { timeout: 9000 });
     check('respawns after the countdown', !(await visible(page, '#respawn-overlay')) && Date.now() - diedAt > 3000, `${Date.now() - diedAt}ms`);
     // the respawn event comes just ahead of the first snapshot that shows the new health (at most 50 ms)
@@ -500,7 +514,7 @@ try {
     await until(() => me.loadout.primary === 'trg42');
     check('F loots the crate: new rifle and armour', me.loadout.primary === 'trg42' && me.armor === 100, `${me.loadout.primary} ${me.armor}`);
     check('the crate is gone from the world', room.airdrops.crates.length === 0);
-    await sleep(300);
+    await until(async () => !(await visible(page, '#prompt')), { timeout: 4000 }); // a slow page needs a frame or two to take the prompt away
     check('prompt disappears after looting', !(await visible(page, '#prompt')));
     noErrors(page);
     await page.context().close();

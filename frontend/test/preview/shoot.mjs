@@ -13,6 +13,11 @@
 //   { "name": "x", "x": 0, "z": -90, "yaw": 3.14 | "look": [x, y, z], "pitch": 0, "view": "first"|"third",
 //     "actors": [{ "x": 0, "z": -70, "yaw": 0, "stance": "stand"|"crouch"|"prone", "team": "opfor"|"bharat" }] }
 //   "ads": true aims down the sights for the picture; "key": "2" presses a key first (switch weapon).
+//   "fx": a list of steps for the effects system, run in order after the camera is placed, with the effects frozen (they only move
+//   when a step says so), so the picture shows one moment of them:
+//     { "call": "explosion", "args": [{ "x": 0, "y": "g", "z": -20, "radius": 8.5, "kind": "frag" }] }   calls renderer.effects.<call>(...args)
+//     { "step": 0.4 }                  lets 0.4 s pass          { "fire": true }   one shot with the weapon in your hands (flash, casing, tracer)
+//   inside args: a number or string "g", "g+1.2" for y means the ground height at that x, z (plus 1.2 m); { "$weapon": "ak" } is that weapon's arsenal entry.
 //   y of the camera is the ground height plus eye height; `look` overrides yaw/pitch ("rel": true makes look y relative to the ground there).
 // Output: <out>/<name>.png and a short console report (page errors, shader errors, frame time).
 import fs from 'node:fs';
@@ -33,8 +38,22 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const { startHarness } = await import(path.join(ROOT, 'frontend/test/e2e/harness.mjs'));
 const W = await import(path.join(ROOT, 'server/src/shared/world.js'));
+const { ARSENAL } = await import(path.join(ROOT, 'server/src/shared/arsenal.js'));
 const EYE = 1.62;
 const groundAt = (x, z) => W.getTerrainHeight(x, z);
+
+// the arguments of an fx step: "g" / "g+1.2" for a height become ground height (+ offset); { "$weapon": id } becomes the arsenal entry
+function resolveArgs(v) {
+  if (Array.isArray(v)) return v.map(resolveArgs);
+  if (v && typeof v === 'object') {
+    if (v.$weapon) return ARSENAL[v.$weapon];
+    const o = {};
+    for (const [k, val] of Object.entries(v)) o[k] = resolveArgs(val);
+    if (typeof o.x === 'number' && typeof o.z === 'number' && typeof v.y === 'string' && /^g([+-][\d.]+)?$/.test(v.y)) o.y = groundAt(o.x, o.z) + Number(v.y.slice(1) || 0);
+    return o;
+  }
+  return v;
+}
 
 // ---------------------------------------------------------------- default spots
 function defaultSpots() {
@@ -133,9 +152,27 @@ try {
     if (s.key) { await page.keyboard.press(s.key); await sleep(700); }
     if (s.ads) { await page.mouse.down({ button: 'right' }); await sleep(450); }
     await sleep(150);
+    if (s.fx) {
+      await page.evaluate(() => { const fx = window.__game.renderer.effects; fx.core.clear(); fx.timeScale = 0; });
+      for (const step of s.fx) {
+        if (step.step != null) {
+          await page.evaluate((t) => { const fx = window.__game.renderer.effects; for (let left = t; left > 1e-6; left -= 1 / 30) fx.step(Math.min(1 / 30, left)); }, step.step);
+        } else if (step.fire) {
+          await page.evaluate(async () => { // exactly what pulling the trigger does on this phone, without the network part
+            const g = window.__game; const { ARSENAL } = await import('/js/shared/arsenal.js'); const { forwardFromAngles } = await import('/js/shared/world.js');
+            const me = g.state.me; const weapon = ARSENAL[me.loadout[me.activeSlot]];
+            g.localShotFeedback(weapon, forwardFromAngles(g.controller.yaw, g.controller.pitch));
+          });
+        } else {
+          await page.evaluate(([name, a]) => window.__game.renderer.effects[name](...a), [step.call, resolveArgs(step.args ?? [])]);
+        }
+      }
+      await page.evaluate(() => window.__game.renderer.effects.step(0)); // draw what the steps made
+    }
     const ms = await frames(4);
     const file = path.join(OUT, `${s.name}.png`);
     await page.screenshot({ path: file });
+    if (s.fx) await page.evaluate(() => { const fx = window.__game.renderer.effects; fx.core.clear(); fx.timeScale = 1; });
     if (s.ads) await page.mouse.up({ button: 'right' });
     let stats = '';
     if (flag('stats')) {
